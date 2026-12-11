@@ -13,8 +13,12 @@ path = "src/main.rs"
 # Async runtime
 tokio = { version = "~1.51.6", features = ["full"] }
 
-# NATS client
-async-nats = "0.48"
+# The sidecar authenticates with a configured token or URL credentials, not
+# NKey/JWT. Keep the other upstream defaults without the unused NKey stack.
+async-nats = { version = "0.48", default-features = false, features = [
+    "server_2_10", "server_2_11", "server_2_12", "server_2_14", "service",
+    "ring", "jetstream", "crypto", "object-store", "kv", "websockets", "nuid",
+] }
 
 # High-performance regex
 regex = "1"
