@@ -14,6 +14,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/1sec-project/1sec/internal/collect"
 	"github.com/1sec-project/1sec/internal/core"
 	"github.com/1sec-project/1sec/internal/modules/aicontainment"
 	"github.com/1sec-project/1sec/internal/modules/network"
@@ -24,6 +25,7 @@ import (
 // Server is the 1SEC REST API server.
 type Server struct {
 	engine            *core.Engine
+	collectors        *collect.Manager
 	server            *http.Server
 	logger            zerolog.Logger
 	shutdownRequested chan error
@@ -32,8 +34,14 @@ type Server struct {
 
 // NewServer creates a new API server.
 func NewServer(engine *core.Engine) *Server {
+	return NewServerWithCollectors(engine, nil)
+}
+
+// NewServerWithCollectors wires the embedded collectors into the readiness probe.
+func NewServerWithCollectors(engine *core.Engine, collectors *collect.Manager) *Server {
 	s := &Server{
 		engine:            engine,
+		collectors:        collectors,
 		logger:            engine.Logger.With().Str("component", "api_server").Logger(),
 		shutdownRequested: make(chan error, 1),
 	}
@@ -215,6 +223,20 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		checks["sensor_identity_ready"] = ready
 		if !ready {
 			healthy = false
+		}
+	}
+
+	if cfg := s.engine.Config.Collectors; cfg.Enabled {
+		expected := 0
+		for _, source := range cfg.Sources {
+			if source.Type == "github" {
+				expected++
+			}
+		}
+		if expected > 0 {
+			// This external feed is not a service-routing dependency. Keep
+			// accepting unrelated telemetry while making its blind spots visible.
+			checks["github_workflow_polls"] = s.collectors.GitHubPollHealth(expected)
 		}
 	}
 

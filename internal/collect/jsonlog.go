@@ -76,14 +76,27 @@ func (c *JSONLogCollector) buildCloudTrailEvent(raw map[string]interface{}, even
 	summary := eventName
 
 	lowerName := strings.ToLower(eventName)
+	consoleLoginLike := strings.HasPrefix(lowerName, "console") && strings.Contains(lowerName, "login")
 
 	// Classify by CloudTrail event name
 	switch {
-	case strings.HasPrefix(lowerName, "console") && strings.Contains(lowerName, "login"):
-		eventType = "auth_success"
-		if errCode, ok := raw["errorCode"].(string); ok && errCode != "" {
-			eventType = "auth_failure"
-			severity = core.SeverityMedium
+	case consoleLoginLike:
+		// Only the sign-in service reports this outcome. The absence of an error
+		// code is not proof of success; CloudTrail failures often have none.
+		eventType = "syslog_event"
+		source := raw["eventSource"]
+		if eventName == "ConsoleLogin" && (source == "signin.amazonaws.com" || source == "signin.amazonaws.com.cn") {
+			response, _ := raw["responseElements"].(map[string]interface{})
+			switch response["ConsoleLogin"] {
+			case "Failure":
+				eventType, severity = "auth_failure", core.SeverityMedium
+			case "Success":
+				noCode := raw["errorCode"] == nil || raw["errorCode"] == ""
+				noMessage := raw["errorMessage"] == nil || raw["errorMessage"] == ""
+				if noCode && noMessage {
+					eventType = "auth_success"
+				}
+			}
 		}
 	case strings.Contains(lowerName, "createuser") || strings.Contains(lowerName, "attachpolicy"):
 		eventType = "role_change"
@@ -97,6 +110,14 @@ func (c *JSONLogCollector) buildCloudTrailEvent(raw map[string]interface{}, even
 	}
 
 	event := core.NewSecurityEvent(c.tag, eventType, severity, summary)
+	// A tailed cloud sign-in describes a remote account, not authorization to
+	// lock out local users or clear local authentication history.
+	if consoleLoginLike {
+		event.ObservationOnly = true
+		if eventType == "auth_success" || eventType == "auth_failure" {
+			event.Details["auth_scope"] = "aws_console"
+		}
+	}
 
 	// Extract common CloudTrail fields
 	if src, ok := raw["sourceIPAddress"].(string); ok {
@@ -114,6 +135,9 @@ func (c *JSONLogCollector) buildCloudTrailEvent(raw map[string]interface{}, even
 	if identity, ok := raw["userIdentity"].(map[string]interface{}); ok {
 		if arn, ok := identity["arn"].(string); ok {
 			event.Details["user"] = arn
+			if arn != "" && (eventType == "auth_success" || eventType == "auth_failure") {
+				event.Details["username"] = arn
+			}
 		}
 		if utype, ok := identity["type"].(string); ok {
 			event.Details["identity_type"] = utype

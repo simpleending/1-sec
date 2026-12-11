@@ -124,6 +124,13 @@ func (s *Sentinel) handlePackageEvent(event *core.SecurityEvent) {
 	// Track the package
 	s.pkgTracker.Record(pkgName, pkgVersion, registry, hash)
 
+	// A release advisory is not a package-wide verdict or proof the code ran.
+	if release, advisory := reportedReleaseAdvisory(event.Details); advisory != "" {
+		s.raiseAlert(event, core.SeverityHigh, "Reported Package Release Matches Malware Advisory",
+			fmt.Sprintf("The %s event reports %s@%s (%s), listed in %s. Confirm installation and where this artifact was used.", event.Type, release.name, release.version, release.registry, advisory),
+			"malicious_package_release")
+	}
+
 	// Check for known malicious packages
 	if s.pkgTracker.IsKnownMalicious(pkgName) {
 		s.raiseAlert(event, core.SeverityCritical,
@@ -271,9 +278,10 @@ func (s *Sentinel) handleSBOMEvent(event *core.SecurityEvent) {
 
 func (s *Sentinel) raiseAlert(event *core.SecurityEvent, severity core.Severity, title, description, alertType string) {
 	newEvent := core.NewDerivedEvent(event, ModuleName, alertType, severity, description)
-	// A verdict supplied by an adapter is evidence, not an enforcement grant.
+	// A reported verdict or package coordinate is not an enforcement grant.
 	// Mark the derived event before both publication and alert construction.
-	if alertType == "artifact_provenance_policy_failed" {
+	switch alertType {
+	case "artifact_provenance_policy_failed", "malicious_package_release":
 		newEvent.ObservationOnly = true
 	}
 	newEvent.SourceIP = event.SourceIP
@@ -412,6 +420,46 @@ func (pt *PackageTracker) Record(name, version, registry, hash string) {
 		Name: name, Version: version, Registry: registry,
 		Hash: hash, FirstSeen: time.Now(),
 	}
+}
+
+// Coordinates are exact affected releases, not names to blacklist in all registries.
+type releaseCoordinate struct{ registry, name, version string }
+
+var reportedReleaseAdvisories = map[releaseCoordinate]string{
+	{"npm", "skillguard-scan", "0.1.0"}:                "GHSA-2xc7-2gwg-3vc8",
+	{"npm", "skillguard-scan", "0.1.1"}:                "GHSA-2xc7-2gwg-3vc8",
+	{"npm", "@qamarlynx/agent-skill-scanner", "0.1.0"}: "GHSA-5vr5-g5c4-fjhx",
+	{"npm", "@qamarlynx/agent-skill-scanner", "0.1.1"}: "GHSA-5vr5-g5c4-fjhx",
+	{"pypi", "agent-framework", "1.26.1"}:              "PYSEC-2026-4388",
+	{"pypi", "agent-framework", "1.26.2"}:              "PYSEC-2026-4388",
+}
+
+var pypiNameSeparators = regexp.MustCompile(`[-_.]+`)
+
+func reportedReleaseAdvisory(details map[string]any) (releaseCoordinate, string) {
+	// Array joining is useful for scripts, not for package identity.
+	registry, _ := details["registry"].(string)
+	name, _ := details["package_name"].(string)
+	version, _ := details["version"].(string)
+	if name == "" || version == "" || len(registry) > 256 || len(name) > 256 || len(version) > 128 {
+		return releaseCoordinate{}, ""
+	}
+	registry = strings.TrimSuffix(registry, "/")
+	switch {
+	case strings.EqualFold(registry, "npm"), registry == "https://registry.npmjs.org":
+		registry = "npm"
+	case strings.EqualFold(registry, "pypi"), registry == "https://pypi.org/simple":
+		registry = "pypi"
+		// PyPA name normalization is ASCII-only, not Unicode case folding.
+		if strings.ContainsFunc(name, func(r rune) bool { return r > 127 }) {
+			return releaseCoordinate{}, ""
+		}
+		name = pypiNameSeparators.ReplaceAllString(strings.ToLower(name), "-")
+	default:
+		return releaseCoordinate{}, "" // A private registry or "public" is not a known ecosystem.
+	}
+	release := releaseCoordinate{registry, name, version}
+	return release, reportedReleaseAdvisories[release]
 }
 
 func (pt *PackageTracker) IsKnownMalicious(name string) bool {
@@ -760,6 +808,11 @@ func getSupplyChainMitigations(alertType string) []string {
 			"Use scoped packages or namespaces to prevent confusion",
 			"Register placeholder packages on public registries for private package names",
 			"Implement registry allowlisting in your package manager configuration",
+		}
+	case "malicious_package_release":
+		return []string{
+			"Confirm the reported version and registry using lockfiles, install logs and artifact inventory",
+			"If installation is confirmed, follow the advisory's recovery and credential-rotation guidance from a clean system",
 		}
 	case "known_malicious_package", "malicious_package":
 		return []string{

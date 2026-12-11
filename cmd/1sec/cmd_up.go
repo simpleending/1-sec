@@ -192,8 +192,9 @@ func runEngine(ctx context.Context, engine *core.Engine, quiet bool) (err error)
 		return fmt.Errorf("starting engine: %w", err)
 	}
 
+	var collectors *collect.Manager
 	if cfg.Collectors.Enabled {
-		collectors := collect.NewManager(engine.Logger)
+		collectors = collect.NewManager(engine.Logger)
 		if err := collectors.StartAll(engine.Context(), cfg.Collectors, engine.Bus); err != nil {
 			return fmt.Errorf("starting configured collectors: %w", err)
 		}
@@ -212,7 +213,7 @@ func runEngine(ctx context.Context, engine *core.Engine, quiet bool) (err error)
 		}
 	}
 
-	srv := api.NewServer(engine)
+	srv := api.NewServerWithCollectors(engine, collectors)
 	if err := srv.Start(); err != nil {
 		return fmt.Errorf("starting API server: %w", err)
 	}

@@ -756,30 +756,26 @@ func TestRateLimiter_DifferentIPs_Independent(t *testing.T) {
 
 func TestResponseAnomalyAnalyzer_ErrorSpike(t *testing.T) {
 	ra := NewResponseAnomalyAnalyzer()
-	// ErrorSpike requires both totalRequests > 20 AND baselineSamples > 3.
-	// baselineSamples only increment after a 5-minute window rotates, so in a
-	// unit test context we can only verify data tracking and no-panic behavior.
+	route := responseEndpoint{method: "GET", path: "/api/endpoint"}
 	for i := 0; i < 10; i++ {
-		ra.RecordRequest("GET", "/api/endpoint", 200, "10.0.0.1")
+		ra.RecordRequest(route, 200)
 	}
 	for i := 0; i < 55; i++ {
-		ra.RecordRequest("GET", "/api/endpoint", 500, "10.0.0.1")
-	}
-	anomaly := ra.Analyze("GET", "/api/endpoint", 500, 0, "10.0.0.1")
-	// ErrorSpike won't fire without baseline (baselineSamples == 0), but
-	// the struct should still track the window duration.
-	if anomaly.Window < 0 {
-		t.Error("expected non-negative Window duration")
+		if ra.RecordRequest(route, 500).ErrorSpike {
+			t.Fatal("a fresh endpoint has no learned baseline")
+		}
 	}
 }
 
 func TestResponseAnomalyAnalyzer_NoAnomaly(t *testing.T) {
 	ra := NewResponseAnomalyAnalyzer()
+	route := responseEndpoint{method: "GET", path: "/api/health"}
 	for i := 0; i < 10; i++ {
-		ra.RecordRequest("GET", "/api/health", 200, "10.0.0.1")
+		ra.RecordRequest(route, 200)
 	}
-	anomaly := ra.Analyze("GET", "/api/health", 200, 512, "10.0.0.1")
-	_ = anomaly // Baseline established; no spike expected
+	if ra.Analyze(route, 512).ResponseSizeAnomaly {
+		t.Fatal("an untrained route cannot report a size anomaly")
+	}
 }
 
 // ─── APIMitigations ──────────────────────────────────────────────────────────

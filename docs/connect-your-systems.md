@@ -109,6 +109,8 @@ collectors:
 
 The engine tails new records from the configured files. Supported types are `nginx`, `auth` (`authlog`), `pfsense`, `json` (`jsonlog`), and the optional `github` collector. The GitHub collector requires a repository in `log_path`, an Actions read token in `GITHUB_TOKEN`, and network access. File sources must exist and be readable when the engine starts.
 
+For AWS console sign-ins, forward one CloudTrail record per JSON line. For the supported AWS sign-in services, the collector reads the reported `responseElements.ConsoleLogin` result; a missing or contradictory result stays unclassified. Confirmed results carry `auth_scope: aws_console` and, when supplied, the principal ARN as `username`. These are observations of a remote account, not proof of an application login or permission to take local host action. The collector does not verify AWS log integrity or turn on CloudTrail data events; a console sign-in alone does not show whether a workload credential was used.
+
 You can also start the engine first and run a collector on the same machine. Give that process the same bus configuration and permission to read the private bus credential:
 
 ```bash

@@ -3,7 +3,9 @@ package ransomware
 import (
 	"fmt"
 	"math"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
 )
@@ -22,8 +24,8 @@ func TestAggregateAlertsDoNotAuthorizeIncidentalProcessOrFile(t *testing.T) {
 				e.Details["bytes"] = 1
 				i.HandleEvent(e)
 			} else {
-				i.backupTracker.RecordEvent(e.SourceIP, "vss_delete")
-				i.backupTracker.RecordEvent(e.SourceIP, "backup_destroy")
+				i.recordRecoverySignal(e, "vss_delete")
+				i.recordRecoverySignal(e, "backup_destroy")
 				i.checkCompoundAttack(e)
 			}
 			found := false
@@ -122,5 +124,109 @@ func TestEgressByteRepresentations(t *testing.T) {
 		if egressBytes(value) != 42 {
 			t.Fatalf("ordinary count %v changed", value)
 		}
+	}
+}
+
+// Recovery operations can be routine maintenance. Aggregate only evidence
+// attributed to the same monitored source, and leave interventions to operators.
+func TestRecoveryPreparationCorrelatesOnlySameReportOrigin(t *testing.T) {
+	for _, tc := range []struct {
+		name                      string
+		firstIP, secondIP         string
+		firstSource, secondSource string
+		firstSensor, secondSensor *core.SensorEvidence
+		want                      bool
+	}{
+		{name: "unknown source", firstSource: "collector", secondSource: "collector"},
+		{name: "same IP on independent collectors", firstIP: "192.0.2.6", secondIP: "192.0.2.6", firstSource: "collector-a", secondSource: "collector-b"},
+		{name: "same monitored IP", firstIP: "192.0.2.6", secondIP: "192.0.2.6", firstSource: "collector-a", secondSource: "collector-a", want: true},
+		{name: "same sensor without IP", firstSensor: &core.SensorEvidence{SensorID: "sensor-a", HostID: "host-a"}, secondSensor: &core.SensorEvidence{SensorID: "sensor-a", HostID: "host-a"}, want: true},
+		{name: "different sensor hosts without IP", firstSensor: &core.SensorEvidence{SensorID: "sensor-a", HostID: "host-a"}, secondSensor: &core.SensorEvidence{SensorID: "sensor-b", HostID: "host-b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cp := makeCapturingPipeline()
+			i := startedModuleWithPipeline(t, cp)
+			defer i.Stop()
+			for _, fixture := range []struct {
+				kind, ip, source string
+				sensor           *core.SensorEvidence
+			}{
+				{"shadow_copy_delete", tc.firstIP, tc.firstSource, tc.firstSensor},
+				{"backup_delete", tc.secondIP, tc.secondSource, tc.secondSensor},
+			} {
+				ev := core.NewSecurityEvent("maintenance-fixture", fixture.kind, core.SeverityInfo, "reported recovery operation")
+				ev.SourceIP, ev.Source, ev.Sensor = fixture.ip, fixture.source, fixture.sensor
+				if err := i.HandleEvent(ev); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !cp.hasAlertType("shadow_copy_delete") || !cp.hasAlertType("backup_destruction") {
+				t.Fatal("standalone recovery reports must remain visible")
+			}
+			if got := cp.hasAlertType("compound_ransomware_prep"); got != tc.want {
+				t.Fatalf("compound finding = %v, want %v", got, tc.want)
+			}
+			for _, a := range cp.alerts {
+				if a.Type == "compound_ransomware_prep" && !a.ObservationOnly {
+					t.Fatal("a compound maintenance signal must not authorize intervention")
+				}
+			}
+		})
+	}
+}
+
+func TestBackupCorrelationHistoryIsBoundedAndExpires(t *testing.T) {
+	tracker := NewBackupDestructionTracker()
+	for n := 0; n <= 4096; n++ {
+		tracker.RecordEvent(fmt.Sprintf("separate-inventory-source-%d", n), "vss_delete")
+	}
+	if tracker.records.Len() != 4096 || tracker.GetStats("separate-inventory-source-0").ShadowCopyChange {
+		t.Fatal("historical source state was not bounded")
+	}
+	now := time.Now()
+	tracker.recordAt("old", "vss_delete", now.Add(-31*time.Minute))
+	tracker.recordAt("old", "backup_destroy", now)
+	if stats := tracker.statsAt("old", now); stats.ShadowCopyChange || !stats.BackupOperation {
+		t.Fatal("expired evidence contributed to a fresh operation")
+	}
+	tracker.recordAt("rolling", "vss_delete", now.Add(-31*time.Minute))
+	tracker.recordAt("rolling", "vss_delete", now.Add(-2*time.Minute))
+	tracker.recordAt("rolling", "backup_destroy", now)
+	if stats := tracker.statsAt("rolling", now); !stats.ShadowCopyChange || !stats.BackupOperation || stats.Duration != 2*time.Minute {
+		t.Fatalf("fresh evidence spanning the original bucket was not correlated: %+v", stats)
+	}
+}
+
+func TestBackupCorrelationSeparatesAuthorityLanes(t *testing.T) {
+	cp := makeCapturingPipeline()
+	i := startedModuleWithPipeline(t, cp)
+	defer i.Stop()
+	inventory := core.NewSecurityEvent("maintenance-fixture", "shadow_copy_delete", core.SeverityInfo, "scheduled recovery operation")
+	inventory.SourceIP, inventory.Source, inventory.ObservationOnly = "192.0.2.6", "collector", true
+	change := core.NewSecurityEvent("maintenance-fixture", "backup_delete", core.SeverityInfo, "separate report of a scheduled recovery operation")
+	change.SourceIP, change.Source = inventory.SourceIP, inventory.Source
+	i.HandleEvent(inventory)
+	i.HandleEvent(change)
+	if cp.hasAlertType("compound_ransomware_prep") {
+		t.Fatal("independent authority histories were merged")
+	}
+	if !cp.hasAlertType("shadow_copy_delete") || !cp.hasAlertType("backup_destruction") {
+		t.Fatal("standalone investigative signals disappeared")
+	}
+}
+
+func TestBackupCorrelationOriginKeyBounds(t *testing.T) {
+	ev := core.NewSecurityEvent("maintenance-fixture", "backup_delete", core.SeverityInfo, "ordinary report")
+	ev.SourceIP = "fe80::1%" + strings.Repeat("z", 256)
+	if _, _, ok := backupCorrelationKey(ev); ok {
+		t.Fatal("unbounded IPv6 zone was retained")
+	}
+	ev.SourceIP = "fe80::1%eth0"
+	if _, _, ok := backupCorrelationKey(ev); ok {
+		t.Fatal("unqualified collection configuration assigned a scope zone")
+	}
+	ev.Sensor = &core.SensorEvidence{SensorID: "sensor", HostID: strings.Repeat("a.", 100) + "example"}
+	if _, _, ok := backupCorrelationKey(ev); !ok {
+		t.Fatal("registry-supported long sensor hostname was discarded")
 	}
 }

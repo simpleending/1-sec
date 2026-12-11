@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/1sec-project/1sec/internal/core"
@@ -41,6 +42,7 @@ type GitHubCollector struct {
 	recent     map[workflowKey]workflowState
 	dirty      bool
 	httpClient *http.Client
+	lastPoll   atomic.Pointer[githubPollReceipt] // one poll loop writes; readiness reads concurrently
 }
 
 const (
@@ -48,6 +50,38 @@ const (
 	githubMaxPages          = 3
 	githubMaxRecentAttempts = 256
 )
+
+type githubPollReceipt struct {
+	at             time.Time
+	state          string
+	historyLimited bool // process-local; a later good poll cannot prove a backfill
+}
+
+type githubWorkflowPage struct {
+	partial      bool          // valid rows are still usable even if the provider count disagrees
+	WorkflowRuns []workflowRun `json:"workflow_runs"`
+	TotalCount   *int          `json:"total_count"`
+}
+
+func (c *GitHubCollector) recordPoll(state string, limited bool) {
+	if previous := c.lastPoll.Load(); previous != nil {
+		limited = limited || previous.historyLimited
+	}
+	c.lastPoll.Store(&githubPollReceipt{at: time.Now(), state: state, historyLimited: limited})
+}
+
+func (c *GitHubCollector) pollState(now time.Time) (state string, limited bool) {
+	receipt := c.lastPoll.Load()
+	if receipt == nil {
+		return "unknown", false
+	}
+	// A quiet repo still produces a completed poll. Allow a missed poll before
+	// declaring an otherwise current receipt overdue, without using event times.
+	if receipt.state == "current" && now.Sub(receipt.at) > 2*c.interval {
+		return "overdue", receipt.historyLimited
+	}
+	return receipt.state, receipt.historyLimited
+}
 
 type workflowRun struct {
 	ID         int64  `json:"id"`
@@ -118,8 +152,10 @@ func (c *GitHubCollector) Start(ctx context.Context, bus *core.EventBus, logger 
 	ctx, c.cancel = context.WithCancel(ctx)
 	c.done = make(chan struct{})
 
+	c.lastPoll.Store(nil)
 	go func() {
 		defer close(c.done)
+		defer c.recordPoll("stopped", false)
 		c.poll(ctx, bus.PublishEvent, logger)
 
 		ticker := time.NewTicker(c.interval)
@@ -139,7 +175,17 @@ func (c *GitHubCollector) Start(ctx context.Context, bus *core.EventBus, logger 
 }
 
 func (c *GitHubCollector) poll(ctx context.Context, publish func(*core.SecurityEvent) error, logger zerolog.Logger) {
+	state := "fetch_failed"
+	limited, partial := false, false
+	defer func() {
+		if ctx.Err() != nil {
+			state = "stopped"
+		}
+		c.recordPoll(state, limited)
+	}()
 	var runs []workflowRun
+	var firstCount *int
+	pageKeys := make(map[workflowKey]struct{}, githubRunPageSize*githubMaxPages)
 	for page := 1; page <= githubMaxPages; page++ {
 		batch, err := c.fetchWorkflowPage(ctx, page)
 		if err != nil {
@@ -148,11 +194,30 @@ func (c *GitHubCollector) poll(ctx context.Context, publish func(*core.SecurityE
 			}
 			return
 		}
-		runs = append(runs, batch...)
-		if len(batch) < githubRunPageSize {
+		partial = partial || batch.partial
+		if batch.TotalCount != nil {
+			if firstCount == nil {
+				firstCount = batch.TotalCount
+			} else if *batch.TotalCount != *firstCount {
+				// Page-number pagination can drift while runs are changing.
+				partial = true
+			}
+		}
+		for _, run := range batch.WorkflowRuns {
+			if run.ID <= 0 {
+				continue
+			}
+			key := run.key()
+			if _, seen := pageKeys[key]; seen {
+				partial = true
+			}
+			pageKeys[key] = struct{}{}
+		}
+		runs = append(runs, batch.WorkflowRuns...)
+		if len(batch.WorkflowRuns) < githubRunPageSize {
 			break
 		}
-		if page == githubMaxPages {
+		if page == githubMaxPages && (batch.TotalCount == nil || *batch.TotalCount > len(runs)) {
 			overlap := false
 			for _, run := range runs {
 				if _, ok := c.recent[run.key()]; ok {
@@ -161,6 +226,7 @@ func (c *GitHubCollector) poll(ctx context.Context, publish func(*core.SecurityE
 				}
 			}
 			if !overlap {
+				limited = true
 				logger.Warn().Str("repo", c.repo).Msg("GitHub poll reached lookback limit without overlapping known runs; older workflow history may be missing")
 			}
 		}
@@ -171,6 +237,9 @@ func (c *GitHubCollector) poll(ctx context.Context, publish func(*core.SecurityE
 	})
 	defer func() {
 		if err := c.saveCheckpoint(); err != nil {
+			if state == "current" || state == "lookback_limited" {
+				state = "checkpoint_failed"
+			}
 			logger.Error().Err(err).Str("repo", c.repo).Msg("failed to save GitHub checkpoint; events may replay after restart")
 		}
 	}()
@@ -179,20 +248,30 @@ func (c *GitHubCollector) poll(ctx context.Context, publish func(*core.SecurityE
 			return
 		}
 		if run.ID <= 0 {
+			partial = true
 			continue
 		}
-		key, state := run.key(), workflowState{run.Status, run.Conclusion}
+		key, runState := run.key(), workflowState{run.Status, run.Conclusion}
 		previous, known := c.recent[key]
 		// A stale in-flight snapshot must not overwrite a terminal attempt.
-		if known && (previous == state || (previous.Status == "completed" && state.Status != "completed")) {
+		if known && (previous == runState || (previous.Status == "completed" && runState.Status != "completed")) {
 			continue
 		}
 		if err := publish(c.buildEvent(run)); err != nil {
+			state = "publish_failed"
 			logger.Error().Err(err).Str("repo", c.repo).Msg("failed to publish GitHub workflow run; will retry within poll window")
 			return
 		}
-		c.recent[key] = state
+		c.recent[key] = runState
 		c.dirty = true
+	}
+	state = "current"
+	if limited {
+		state = "lookback_limited"
+	}
+	if partial {
+		state = "partial_response"
+		logger.Warn().Str("repo", c.repo).Msg("incomplete GitHub workflow response; usable runs were retained")
 	}
 }
 
@@ -291,7 +370,7 @@ func (c *GitHubCollector) writeCheckpoint(keys []workflowKey) error {
 	return os.Rename(f.Name(), c.stateFile)
 }
 
-func (c *GitHubCollector) fetchWorkflowPage(ctx context.Context, page int) ([]workflowRun, error) {
+func (c *GitHubCollector) fetchWorkflowPage(ctx context.Context, page int) (*githubWorkflowPage, error) {
 	url := fmt.Sprintf("https://api.github.com/repos/%s/actions/runs?per_page=%d&page=%d", c.repo, githubRunPageSize, page)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -315,16 +394,25 @@ func (c *GitHubCollector) fetchWorkflowPage(ctx context.Context, page int) ([]wo
 		return nil, fmt.Errorf("reading GitHub response: %w", err)
 	}
 
-	var result struct {
-		WorkflowRuns []workflowRun `json:"workflow_runs"`
-	}
+	var result githubWorkflowPage
 	if err := json.Unmarshal(body, &result); err != nil {
 		return nil, err
 	}
 	if len(result.WorkflowRuns) > githubRunPageSize {
 		return nil, fmt.Errorf("GitHub API exceeded workflow page size")
 	}
-	return result.WorkflowRuns, nil
+	if result.WorkflowRuns == nil {
+		return nil, fmt.Errorf("GitHub workflow response did not contain a result array")
+	}
+	// A short page is complete only when the provider does not say otherwise.
+	if result.TotalCount != nil {
+		seen := (page-1)*githubRunPageSize + len(result.WorkflowRuns)
+		if *result.TotalCount < 0 || (len(result.WorkflowRuns) > 0 && *result.TotalCount < seen) ||
+			(len(result.WorkflowRuns) < githubRunPageSize && *result.TotalCount > seen) {
+			result.partial = true
+		}
+	}
+	return &result, nil
 }
 
 func (c *GitHubCollector) buildEvent(run workflowRun) *core.SecurityEvent {

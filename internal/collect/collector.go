@@ -95,6 +95,47 @@ func (m *Manager) Count() int {
 	return len(m.collectors)
 }
 
+// GitHubPollHealth exposes only aggregate poll evidence on unauthenticated readiness.
+// Repository names, source tags, credentials and upstream error text are private.
+type GitHubPollHealth struct {
+	Status         string         `json:"status"`
+	Configured     int            `json:"configured"`
+	States         map[string]int `json:"states"`
+	HistoryLimited int            `json:"sources_with_limited_lookback_since_start"`
+}
+
+func (m *Manager) GitHubPollHealth(configured int) GitHubPollHealth {
+	h := GitHubPollHealth{Configured: configured, States: make(map[string]int)}
+	running := 0
+	if m != nil {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		now := time.Now()
+		for _, c := range m.collectors {
+			if gh, ok := c.(*GitHubCollector); ok {
+				state, limited := gh.pollState(now)
+				h.States[state]++
+				if limited {
+					h.HistoryLimited++
+				}
+				running++
+			}
+		}
+	}
+	if running < configured {
+		h.States["unknown"] += configured - running
+	}
+	switch {
+	case configured > 0 && running == configured && h.States["current"] == configured:
+		h.Status = "current"
+	case running <= configured && h.States["unknown"]+h.States["current"] == configured:
+		h.Status = "unknown"
+	default:
+		h.Status = "degraded"
+	}
+	return h
+}
+
 // Status returns collector status for the API.
 func (m *Manager) Status() []map[string]interface{} {
 	m.mu.Lock()

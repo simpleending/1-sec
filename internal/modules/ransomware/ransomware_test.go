@@ -362,14 +362,8 @@ func TestBackupDestructionTracker_CompoundAttack(t *testing.T) {
 	bt.RecordEvent("10.0.0.1", "service_stop")
 
 	stats := bt.GetStats("10.0.0.1")
-	if stats.VSSDeletes != 1 {
-		t.Errorf("VSSDeletes = %d, want 1", stats.VSSDeletes)
-	}
-	if stats.BackupDestroys != 1 {
-		t.Errorf("BackupDestroys = %d, want 1", stats.BackupDestroys)
-	}
-	if stats.ServiceStops != 1 {
-		t.Errorf("ServiceStops = %d, want 1", stats.ServiceStops)
+	if !stats.ShadowCopyChange || !stats.BackupOperation || !stats.CriticalServiceStop {
+		t.Errorf("all three observed recovery signals should be present: %+v", stats)
 	}
 }
 
@@ -697,17 +691,15 @@ func TestInterceptor_HandleEvent_CompoundAttack(t *testing.T) {
 	ev2.SourceIP = "10.0.0.1"
 	i.HandleEvent(ev2)
 
-	titles := cp.alertTitles()
-	found := false
-	for _, title := range titles {
-		if title == "COMPOUND RANSOMWARE PREPARATION [T1490+T1489]" {
-			found = true
-			break
+	for _, alert := range cp.alerts {
+		if alert.Type == "compound_ransomware_prep" {
+			if alert.Title != "Correlated Recovery Interference Signals" || !alert.ObservationOnly {
+				t.Fatal("compound alert must be labeled as evidence, not a confirmed incident")
+			}
+			return
 		}
 	}
-	if !found {
-		t.Errorf("expected compound ransomware preparation alert, got: %v", titles)
-	}
+	t.Errorf("expected compound ransomware preparation alert, got: %v", cp.alertTitles())
 }
 
 // ─── pathAfterLastDot ─────────────────────────────────────────────────────────

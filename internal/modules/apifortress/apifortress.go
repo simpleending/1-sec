@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -128,6 +129,10 @@ func (f *Fortress) HandleEvent(event *core.SecurityEvent) error {
 
 // recordAuthSuccess tracks successful authentication for stateful API flow validation.
 func (f *Fortress) recordAuthSuccess(event *core.SecurityEvent) {
+	// A remote AWS console sign-in is not a sign-in to the monitored app.
+	if getStringDetail(event, "auth_scope") == "aws_console" {
+		return
+	}
 	sessionID := getStringDetail(event, "session_id")
 	if sessionID == "" {
 		sessionID = event.SourceIP // fallback to IP
@@ -145,7 +150,7 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 	userRole := getStringDetail(event, "user_role")
 	body := getStringDetail(event, "body")
 	contentType := getStringDetail(event, "content_type")
-	statusCode := getIntDetail(event, "status_code")
+	statusCode := completedHTTPStatus(event.Details["status_code"])
 	headers := getStringDetail(event, "headers")
 	webhookProvider := getStringDetail(event, "webhook_provider")
 
@@ -277,10 +282,27 @@ func (f *Fortress) handleAPIRequest(event *core.SecurityEvent) {
 			"schema_violation")
 	}
 
-	// Track response for anomaly analysis
-	if statusCode > 0 {
-		f.responseAnalyzer.RecordRequest(method, path, statusCode, event.SourceIP)
+	// Access logs carry the completed status, including successes, on the
+	// request record. A companion response is optional and never a second sample.
+	if statusCode == 0 {
+		return
 	}
+	route, ok := responseRoute(event, method, path)
+	if !ok {
+		return
+	}
+	anomaly := f.responseAnalyzer.RecordRequest(route, statusCode)
+	if !anomaly.ErrorSpike {
+		return
+	}
+	// A rate across many callers cannot identify an offending host.
+	observation := *event
+	observation.ObservationOnly = true
+	observation.SourceIP = ""
+	f.raiseAlert(&observation, core.SeverityHigh, "API Error Rate Spike",
+		fmt.Sprintf("Endpoint %s %s returned HTTP errors on %.1f%% of completed requests (baseline %.1f%%; %d errors in %s). This is a service-level observation, not attribution to a caller.",
+			route.method, route.path, anomaly.ErrorRate*100, anomaly.BaselineErrorRate*100,
+			anomaly.ErrorCount, anomaly.Window.Round(time.Second)), "error_rate_spike")
 }
 
 func (f *Fortress) handleAPIResponse(event *core.SecurityEvent) {
@@ -302,17 +324,13 @@ func (f *Fortress) handleAPIResponse(event *core.SecurityEvent) {
 		}
 	}
 
-	// Response anomaly detection
-	if statusCode > 0 {
-		anomaly := f.responseAnalyzer.Analyze(method, path, statusCode, responseSize, event.SourceIP)
-		if anomaly.ErrorSpike {
-			f.raiseAlert(event, core.SeverityHigh,
-				"API Error Rate Spike",
-				fmt.Sprintf("Endpoint %s %s error rate spiked to %.1f%% (normal: %.1f%%). %d errors in the last %s from IP %s.",
-					method, path, anomaly.ErrorRate*100, anomaly.BaselineErrorRate*100,
-					anomaly.ErrorCount, anomaly.Window.String(), event.SourceIP),
-				"error_rate_spike")
+	// The separate response can contribute a size but not another completion.
+	if statusCode > 0 && responseSize > 0 {
+		route, ok := responseRoute(event, method, path)
+		if !ok {
+			return
 		}
+		anomaly := f.responseAnalyzer.Analyze(route, responseSize)
 		if anomaly.ResponseSizeAnomaly {
 			f.raiseAlert(event, core.SeverityMedium,
 				"API Response Size Anomaly",
@@ -627,9 +645,9 @@ func getAPIMitigations(alertType string) []string {
 		}
 	case "error_rate_spike":
 		return []string{
-			"Investigate the root cause of elevated error rates",
-			"Implement circuit breakers to prevent cascading failures",
-			"Monitor for brute-force or fuzzing attacks causing error spikes",
+			"Compare client (4xx) and server (5xx) errors for this endpoint in the source access log",
+			"Check releases, service capacity, and upstream availability before assigning a cause",
+			"Do not block an individual client based on the endpoint's aggregate error rate",
 		}
 	case "response_size_anomaly":
 		return []string{
@@ -2081,7 +2099,63 @@ func (s *SSRFViaAPIDetector) Check(path, body, urlParam string) *SSRFFinding {
 
 type ResponseAnomalyAnalyzer struct {
 	mu        sync.RWMutex
-	endpoints *lru.Cache[string, *endpointStats]
+	endpoints *lru.Cache[responseEndpoint, *endpointStats]
+}
+
+// Group by the producer and route, never by the caller or a query parameter.
+type responseEndpoint struct {
+	source, sensor, method, path string
+	observed                     bool
+}
+
+func responseRoute(event *core.SecurityEvent, method, path string) (responseEndpoint, bool) {
+	if method == "" || len(method) > 16 || !strings.HasPrefix(path, "/") {
+		return responseEndpoint{}, false
+	}
+	if i := strings.IndexAny(path, "?#"); i >= 0 {
+		path = path[:i]
+	}
+	source := event.Source
+	if source == "" {
+		source = event.Module
+	}
+	// Limit retained labels as well as the number of tracked routes. Queries
+	// were already discarded and do not use the stored path budget.
+	if len(source) > 256 || len(path) > 2048 || (event.Sensor != nil && len(event.Sensor.SensorID) > 64) {
+		return responseEndpoint{}, false
+	}
+	route := responseEndpoint{source: source, method: method, path: normalizePath(path), observed: !core.EventMayAffectLocalResponse(event)}
+	if event.Sensor != nil {
+		route.sensor = event.Sensor.SensorID
+	}
+	return route, true
+}
+
+// Access collectors use decimal strings, while structured JSON uses numbers.
+// Informational responses (including upgrades), missing values and invalid
+// statuses are not observations of a final HTTP 2xx-5xx outcome.
+func completedHTTPStatus(value interface{}) int {
+	var code int
+	switch v := value.(type) {
+	case int:
+		code = v
+	case float64:
+		if v < 200 || v > 599 || v != math.Trunc(v) {
+			return 0
+		}
+		code = int(v)
+	case string:
+		if len(v) != 3 {
+			return 0
+		}
+		code, _ = strconv.Atoi(v)
+	default:
+		return 0
+	}
+	if code < 200 || code > 599 {
+		return 0
+	}
+	return code
 }
 
 type endpointStats struct {
@@ -2091,7 +2165,8 @@ type endpointStats struct {
 	sizeCount     int
 	windowStart   time.Time
 	lastSeen      time.Time
-	// Baseline (from previous window)
+	errorReported bool
+	// Baseline (from previous windows)
 	baselineErrorRate float64
 	baselineAvgSize   int
 	baselineSamples   int
@@ -2109,19 +2184,17 @@ type ResponseAnomaly struct {
 }
 
 func NewResponseAnomalyAnalyzer() *ResponseAnomalyAnalyzer {
-	eCache, _ := lru.New[string, *endpointStats](20000)
+	eCache, _ := lru.New[responseEndpoint, *endpointStats](20000)
 	return &ResponseAnomalyAnalyzer{
 		endpoints: eCache,
 	}
 }
 
-func (r *ResponseAnomalyAnalyzer) RecordRequest(method, path string, statusCode int, ip string) {
+func (r *ResponseAnomalyAnalyzer) RecordRequest(key responseEndpoint, statusCode int) ResponseAnomaly {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	key := method + ":" + normalizePath(path)
 	now := time.Now()
-
 	stats, exists := r.endpoints.Get(key)
 	if !exists {
 		stats = &endpointStats{windowStart: now}
@@ -2142,23 +2215,35 @@ func (r *ResponseAnomalyAnalyzer) RecordRequest(method, path string, statusCode 
 		stats.errorCount = 0
 		stats.totalSize = 0
 		stats.sizeCount = 0
+		stats.errorReported = false
 		stats.windowStart = now
 	}
 
 	stats.totalRequests++
 	stats.lastSeen = now
-	if statusCode >= 400 {
-		stats.errorCount++
+	if statusCode < 400 {
+		return ResponseAnomaly{}
 	}
+	stats.errorCount++
+	if stats.errorReported || stats.totalRequests <= 20 || stats.baselineSamples <= 3 {
+		return ResponseAnomaly{}
+	}
+	rate := float64(stats.errorCount) / float64(stats.totalRequests)
+	relative := stats.baselineErrorRate > 0 && rate > stats.baselineErrorRate*3 && rate > 0.2
+	absolute := rate > 0.5 && stats.totalRequests > 50
+	if !relative && !absolute {
+		return ResponseAnomaly{}
+	}
+	stats.errorReported = true
+	return ResponseAnomaly{ErrorSpike: true, ErrorRate: rate, BaselineErrorRate: stats.baselineErrorRate,
+		ErrorCount: stats.errorCount, Window: now.Sub(stats.windowStart)}
 }
 
-func (r *ResponseAnomalyAnalyzer) Analyze(method, path string, statusCode, responseSize int, ip string) ResponseAnomaly {
+func (r *ResponseAnomalyAnalyzer) Analyze(key responseEndpoint, responseSize int) ResponseAnomaly {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
 	anomaly := ResponseAnomaly{}
-	key := method + ":" + normalizePath(path)
-
 	stats, exists := r.endpoints.Get(key)
 	if !exists {
 		return anomaly
@@ -2172,23 +2257,6 @@ func (r *ResponseAnomalyAnalyzer) Analyze(method, path string, statusCode, respo
 
 	now := time.Now()
 	anomaly.Window = now.Sub(stats.windowStart)
-
-	// Error rate spike detection
-	if stats.totalRequests > 20 && stats.baselineSamples > 3 {
-		currentErrorRate := float64(stats.errorCount) / float64(stats.totalRequests)
-		anomaly.ErrorRate = currentErrorRate
-		anomaly.BaselineErrorRate = stats.baselineErrorRate
-		anomaly.ErrorCount = stats.errorCount
-
-		// Spike: current error rate is 3x baseline and above 20%
-		if stats.baselineErrorRate > 0 && currentErrorRate > stats.baselineErrorRate*3 && currentErrorRate > 0.2 {
-			anomaly.ErrorSpike = true
-		}
-		// Also flag if error rate is above 50% regardless of baseline
-		if currentErrorRate > 0.5 && stats.totalRequests > 50 {
-			anomaly.ErrorSpike = true
-		}
-	}
 
 	// Response size anomaly
 	if responseSize > 0 && stats.baselineAvgSize > 0 && stats.baselineSamples > 3 {

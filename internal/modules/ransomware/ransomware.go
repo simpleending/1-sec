@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"net/netip"
 	"regexp"
 	"strconv"
 	"strings"
@@ -330,7 +331,7 @@ func (i *Interceptor) handleProcessExecution(event *core.SecurityEvent) {
 
 	for _, vp := range vssPatterns {
 		if strings.Contains(commandLine, vp.pattern) {
-			i.backupTracker.RecordEvent(event.SourceIP, "vss_delete")
+			i.recordRecoverySignal(event, "vss_delete")
 			i.raiseAlert(event, core.SeverityCritical,
 				"Shadow Copy Deletion Detected [T1490]",
 				fmt.Sprintf("Command detected: %s (%s). Process: %s. MITRE ATT&CK T1490: Inhibit System Recovery. This is a critical pre-ransomware indicator.",
@@ -357,7 +358,7 @@ func (i *Interceptor) handleProcessExecution(event *core.SecurityEvent) {
 
 	for _, bp := range backupPatterns {
 		if strings.Contains(commandLine, bp.pattern) {
-			i.backupTracker.RecordEvent(event.SourceIP, "backup_destroy")
+			i.recordRecoverySignal(event, "backup_destroy")
 			i.raiseAlert(event, core.SeverityCritical,
 				"Backup Destruction Detected [T1490]",
 				fmt.Sprintf("Command detected: %s (%s). Process: %s. MITRE ATT&CK T1490: Inhibit System Recovery. Attacker is destroying recovery options.",
@@ -409,7 +410,7 @@ func (i *Interceptor) handleProcessExecution(event *core.SecurityEvent) {
 
 	for _, sp := range serviceStopPatterns {
 		if strings.Contains(commandLine, sp) {
-			i.backupTracker.RecordEvent(event.SourceIP, "service_stop")
+			i.recordRecoverySignal(event, "service_stop")
 			i.raiseAlert(event, core.SeverityHigh,
 				"Critical Service Stopped [T1489]",
 				fmt.Sprintf("Security/backup/database service stopped: %s. Process: %s. MITRE ATT&CK T1489: Service Stop. Ransomware often stops services before encryption.",
@@ -485,7 +486,7 @@ func (i *Interceptor) handleShadowCopyDeletion(event *core.SecurityEvent) {
 		method = "unknown"
 	}
 
-	i.backupTracker.RecordEvent(event.SourceIP, "vss_delete")
+	i.recordRecoverySignal(event, "vss_delete")
 
 	i.raiseAlert(event, core.SeverityCritical,
 		"Shadow Copy Deletion Detected [T1490]",
@@ -510,7 +511,7 @@ func (i *Interceptor) handleBackupDestruction(event *core.SecurityEvent) {
 		action = "destroyed"
 	}
 
-	i.backupTracker.RecordEvent(event.SourceIP, "backup_destroy")
+	i.recordRecoverySignal(event, "backup_destroy")
 
 	i.raiseAlert(event, core.SeverityCritical,
 		"Backup Destruction Detected [T1490]",
@@ -601,29 +602,61 @@ func (i *Interceptor) handleWiperActivity(event *core.SecurityEvent) {
 	i.raiseAlert(event, severity, title, desc, "wiper_activity")
 }
 
-// checkCompoundAttack detects when multiple pre-ransomware indicators fire together,
-// which is a near-certain sign of imminent ransomware deployment.
+// Recovery signals have investigative value, but a relay or an unverified
+// network address cannot magically turn two reports into a host identity.
+func backupCorrelationKey(event *core.SecurityEvent) (key, label string, ok bool) {
+	lane := core.EventMayAffectLocalResponse(event)
+	if sensor := event.Sensor; sensor != nil {
+		id, host := strings.TrimSpace(sensor.SensorID), strings.TrimSpace(sensor.HostID)
+		if id == "" || host == "" || len(id) > 64 || len(host) > 253 {
+			return "", "", false
+		}
+		return fmt.Sprintf("sensor:%t:%q:%q", lane, id, host), host, true
+	}
+	rawIP := strings.TrimSpace(event.SourceIP)
+	if len(rawIP) > 45 { // Maximum length of an unscoped textual IPv6 address.
+		return "", "", false
+	}
+	ip, err := netip.ParseAddr(rawIP)
+	if err != nil || ip.Zone() != "" {
+		return "", "", false
+	}
+	ip = ip.Unmap()
+	source := strings.TrimSpace(event.Source)
+	if ip.IsUnspecified() || len(source) > 256 {
+		return "", "", false
+	}
+	label = ip.String()
+	if source != "" {
+		label += " via " + source
+	}
+	return fmt.Sprintf("network:%t:%q:%s", lane, source, ip), label, true
+}
+
+func (i *Interceptor) recordRecoverySignal(event *core.SecurityEvent, eventType string) {
+	if key, _, ok := backupCorrelationKey(event); ok {
+		i.backupTracker.RecordEvent(key, eventType)
+	}
+}
+
+// checkCompoundAttack correlates recovery operations in the same reported
+// origin and authority lane. It remains an investigative lead, not proof
+// of ransomware or authority to act on the last event's host or process.
 func (i *Interceptor) checkCompoundAttack(event *core.SecurityEvent) {
-	stats := i.backupTracker.GetStats(event.SourceIP)
+	key, label, ok := backupCorrelationKey(event)
+	if !ok {
+		return
+	}
+	stats := i.backupTracker.GetStats(key)
 
-	// If we see VSS deletion + backup destruction + service stops from the same host,
-	// this is a compound ransomware preparation attack
-	indicators := 0
-	if stats.VSSDeletes > 0 {
-		indicators++
-	}
-	if stats.BackupDestroys > 0 {
-		indicators++
-	}
-	if stats.ServiceStops > 0 {
-		indicators++
-	}
-
-	if indicators >= 2 {
-		i.raiseAlert(event, core.SeverityCritical,
-			"COMPOUND RANSOMWARE PREPARATION [T1490+T1489]",
-			fmt.Sprintf("Multiple ransomware preparation indicators detected from %s: %d VSS deletions, %d backup destructions, %d service stops in %s. MITRE ATT&CK T1490+T1489. IMMEDIATE ACTION REQUIRED: Ransomware deployment is imminent. Isolate this host NOW.",
-				event.SourceIP, stats.VSSDeletes, stats.BackupDestroys, stats.ServiceStops, stats.Duration.String()),
+	// Require two distinct recovery-related signals from the same reported origin.
+	if signals := stats.signals(); len(signals) >= 2 {
+		observation := *event
+		observation.ObservationOnly = true
+		i.raiseAlert(&observation, core.SeverityCritical,
+			"Correlated Recovery Interference Signals",
+			fmt.Sprintf("Received reports for %q within the past 30 minutes: %s. Verify the monitored origin and scheduled maintenance before concluding ransomware or isolating a system.",
+				label, strings.Join(signals, ", ")),
 			"compound_ransomware_prep")
 	}
 }
@@ -825,7 +858,13 @@ func getRansomwareMitigations(alertType string) []string {
 	}
 
 	switch alertType {
-	case "shadow_copy_delete", "backup_destruction", "compound_ransomware_prep":
+	case "compound_ransomware_prep":
+		return []string{
+			"Verify the source identity and check the approved maintenance schedule",
+			"Confirm recovery-point integrity from an independent source",
+			"Escalate corroborated findings to incident response before taking host action",
+		}
+	case "shadow_copy_delete", "backup_destruction":
 		return append(base,
 			"Verify offline/air-gapped backup integrity immediately",
 			"Block the responsible process and user account",
@@ -988,67 +1027,101 @@ func (wt *WiperTracker) CleanupLoop(ctx context.Context) {
 
 type BackupDestructionTracker struct {
 	mu      sync.RWMutex
-	records map[string]*backupDestructionRecord // sourceIP -> record
+	records *lru.Cache[string, *backupDestructionRecord]
 }
 
+const backupCorrelationWindow = 30 * time.Minute
+
 type backupDestructionRecord struct {
-	vssDeletes     int
-	backupDestroys int
-	serviceStops   int
-	firstSeen      time.Time
-	lastSeen       time.Time
+	latest   [3]time.Time
+	lastSeen time.Time
 }
 
 type BackupDestructionStats struct {
-	VSSDeletes     int
-	BackupDestroys int
-	ServiceStops   int
-	Duration       time.Duration
+	ShadowCopyChange    bool
+	BackupOperation     bool
+	CriticalServiceStop bool
+	Duration            time.Duration
+}
+
+func (s BackupDestructionStats) signals() []string {
+	var signals []string
+	if s.ShadowCopyChange {
+		signals = append(signals, "shadow-copy change (T1490)")
+	}
+	if s.BackupOperation {
+		signals = append(signals, "backup operation (T1490)")
+	}
+	if s.CriticalServiceStop {
+		signals = append(signals, "critical service stop (T1489)")
+	}
+	return signals
 }
 
 func NewBackupDestructionTracker() *BackupDestructionTracker {
-	return &BackupDestructionTracker{
-		records: make(map[string]*backupDestructionRecord),
-	}
+	records, _ := lru.New[string, *backupDestructionRecord](4096)
+	return &BackupDestructionTracker{records: records}
 }
 
-func (bt *BackupDestructionTracker) RecordEvent(sourceIP, eventType string) {
-	bt.mu.Lock()
-	defer bt.mu.Unlock()
+func (bt *BackupDestructionTracker) RecordEvent(key, eventType string) {
+	bt.recordAt(key, eventType, time.Now())
+}
 
-	now := time.Now()
-	rec, exists := bt.records[sourceIP]
-	if !exists || now.Sub(rec.lastSeen) > 30*time.Minute {
-		rec = &backupDestructionRecord{
-			firstSeen: now,
-		}
-		bt.records[sourceIP] = rec
-	}
-
+func (bt *BackupDestructionTracker) recordAt(key, eventType string, now time.Time) {
+	var kind int
 	switch eventType {
 	case "vss_delete":
-		rec.vssDeletes++
+		kind = 0
 	case "backup_destroy":
-		rec.backupDestroys++
+		kind = 1
 	case "service_stop":
-		rec.serviceStops++
+		kind = 2
+	default:
+		return
 	}
-	rec.lastSeen = now
+	bt.mu.Lock()
+	defer bt.mu.Unlock()
+	rec, exists := bt.records.Get(key)
+	if !exists {
+		rec = &backupDestructionRecord{}
+		bt.records.Add(key, rec)
+	}
+	if now.After(rec.latest[kind]) {
+		rec.latest[kind] = now
+	}
+	if now.After(rec.lastSeen) {
+		rec.lastSeen = now
+	}
 }
 
-func (bt *BackupDestructionTracker) GetStats(sourceIP string) BackupDestructionStats {
+func (bt *BackupDestructionTracker) GetStats(key string) BackupDestructionStats {
+	return bt.statsAt(key, time.Now())
+}
+
+func (bt *BackupDestructionTracker) statsAt(key string, now time.Time) BackupDestructionStats {
 	bt.mu.RLock()
 	defer bt.mu.RUnlock()
-
-	rec, exists := bt.records[sourceIP]
+	rec, exists := bt.records.Peek(key)
 	if !exists {
 		return BackupDestructionStats{}
 	}
+	var active [3]bool
+	var first, last time.Time
+	for i, stamp := range rec.latest {
+		if stamp.IsZero() || stamp.After(now) || now.Sub(stamp) > backupCorrelationWindow {
+			continue
+		}
+		active[i] = true
+		if first.IsZero() || stamp.Before(first) {
+			first = stamp
+		}
+		if stamp.After(last) {
+			last = stamp
+		}
+	}
 	return BackupDestructionStats{
-		VSSDeletes:     rec.vssDeletes,
-		BackupDestroys: rec.backupDestroys,
-		ServiceStops:   rec.serviceStops,
-		Duration:       rec.lastSeen.Sub(rec.firstSeen),
+		ShadowCopyChange: active[0], BackupOperation: active[1], CriticalServiceStop: active[2],
+		Duration: last.Sub(first),
 	}
 }
 
@@ -1061,10 +1134,10 @@ func (bt *BackupDestructionTracker) CleanupLoop(ctx context.Context) {
 			return
 		case <-ticker.C:
 			bt.mu.Lock()
-			cutoff := time.Now().Add(-1 * time.Hour)
-			for ip, rec := range bt.records {
-				if rec.lastSeen.Before(cutoff) {
-					delete(bt.records, ip)
+			cutoff := time.Now().Add(-backupCorrelationWindow)
+			for _, key := range bt.records.Keys() {
+				if rec, ok := bt.records.Peek(key); ok && rec.lastSeen.Before(cutoff) {
+					bt.records.Remove(key)
 				}
 			}
 			bt.mu.Unlock()
