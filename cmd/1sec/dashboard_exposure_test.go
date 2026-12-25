@@ -117,6 +117,36 @@ func TestExposureTerminalCoveragePartitionAndReviewEvidence(t *testing.T) {
 	}
 }
 
+func TestExposureTerminalAdviceAndFeedAge(t *testing.T) {
+	summary := `{"state":"ready","as_of":"2026-12-25T12:00:00Z","open":3,"affected":{"assets":2,"components":2},"coverage":{"enrolled":3,"fresh":3,"partial":0,"stale":0,"not_reported":0,"components":3,"components_covered":2,"components_no_feed":0,"components_version_unknown":1,"skipped_rows":0},"feeds":[{"name":"acme-vendor","state":"stale","generated_at":"2026-12-21T12:00:00Z","failures":2,"error":"snapshot file truncated"}]}`
+	findings := `{"state":"ready","total":3,"offset":0,"limit":5,"items":[` +
+		`{"id":"11111111111111111111111111111111","revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","asset":"cam-1","component":{"name":"cam100","version":"1.2.0"},"advisory":"CVE-2026-1001","severity":"high","status":"affected","fixed_version":"1.3.0","sources":[{"feed":"acme-vendor","record":"CVE-2026-1001"}]},` +
+		`{"id":"22222222222222222222222222222222","revision":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","asset":"plc-boiler-1","group":"plant","component":{"name":"plc5","version":"1.0.0"},"advisory":"CVE-2026-1005","severity":"critical","status":"affected_no_fix","fix_state":"no_known_fix","sources":[{"feed":"acme-vendor","record":"CVE-2026-1005"}]},` +
+		`{"id":"33333333333333333333333333333333","revision":"cccccccccccccccccccccccccccccccc","asset":"sensor-unk-1","component":{"name":"sensora","version":""},"advisory":"CVE-2026-1003","severity":"medium","status":"unknown","sources":[{"feed":"acme-vendor","record":"CVE-2026-1003"}]}` +
+		`]}`
+
+	lines, err := terminalInventory(context.Background(), func(_ context.Context, p string) ([]byte, error) {
+		if p == "/api/v1/exposure" {
+			return []byte(summary), nil
+		}
+		return []byte(findings), nil
+	}, exposurePageOptions{limit: 5, sort: "priority"}, false)
+	if err != nil {
+		t.Fatalf("terminalInventory failed: %v", err)
+	}
+	out := strings.Join(lines, "\n")
+	for _, want := range []string{
+		"acme-vendor | stale | age 4d | last refresh failed: snapshot file truncated",
+		"Next step: Install version 1.3.0 for cam100 on cam-1.",
+		"Automatic network isolation is refused for plant/industrial control devices",
+		"must not be treated as safe",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in terminal exposure output:\n%s", want, out)
+		}
+	}
+}
+
 func TestExposureTerminalReferenceIsInertHTTPS(t *testing.T) {
 	for _, c := range []struct {
 		s    string

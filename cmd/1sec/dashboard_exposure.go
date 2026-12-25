@@ -56,7 +56,13 @@ type termInventory struct {
 	Coverage termCoverage
 	Affected struct{ Assets, Components *int }
 	Severity map[string]int `json:"open_severity"`
-	Feeds    []struct{ Name, State string }
+	Feeds    []struct {
+		Name        string
+		State       string
+		GeneratedAt *time.Time `json:"generated_at"`
+		Failures    int
+		Error       string
+	}
 }
 
 func (s termInventory) valid() bool {
@@ -104,10 +110,20 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		fmt.Sprintf("Unknown     %d components with unknown versions; %d inventory rows skipped", *c.VersionUnknown, *c.Skipped),
 		fmt.Sprintf("Findings    Open: %d | Affected assets: %d | Affected components: %d", *s.Open, *s.Affected.Assets, *s.Affected.Components),
 		"As of       "+s.AsOf.UTC().Format(time.RFC3339), "Only enrolled assets and imported advisories are covered. Missing evidence is not an all-clear.")
-	if full {
-		for _, f := range s.Feeds {
-			lines = append(lines, "Feed        "+monitorFit(f.Name, 100)+" | "+monitorFit(f.State, 30))
+	for _, f := range s.Feeds {
+		if !full && f.State != "stale" && f.Error == "" {
+			continue
 		}
+		line := "Feed        " + monitorFit(f.Name, 100) + " | " + monitorFit(f.State, 30)
+		if f.GeneratedAt != nil && s.AsOf != nil {
+			if age := s.AsOf.Sub(*f.GeneratedAt); age >= 0 {
+				line += " | age " + formatFeedAge(age)
+			}
+		}
+		if f.Error != "" {
+			line += " | last refresh failed: " + monitorFit(f.Error, 160)
+		}
+		lines = append(lines, line)
 	}
 	raw, err = read(ctx, path)
 	var p struct {
@@ -134,6 +150,9 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		}
 		if f.AdvisoryStale {
 			lines = append(lines, "  Advisory data is stale.")
+		}
+		if rem := x.RemediationFor(f, ""); rem.Action != "none" && rem.Summary != "" {
+			lines = append(lines, "  Next step: "+monitorFit(rem.Summary, 360))
 		}
 		if full {
 			if f.KnownExploited {
@@ -204,6 +223,19 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		return append(lines, "", "Optional guidance: 1sec help exposure."), nil
 	}
 	return append(lines, "", "Add --full for sources and revision IDs. Optional guidance: 1sec help exposure."), nil
+}
+
+func formatFeedAge(d time.Duration) string {
+	switch {
+	case d < time.Minute:
+		return "<1m"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d/time.Minute))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh", int(d/time.Hour))
+	default:
+		return fmt.Sprintf("%dd", int(d/(24*time.Hour)))
+	}
 }
 
 // Match the dashboard's conservative terminal-cell estimate without losing
