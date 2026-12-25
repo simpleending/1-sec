@@ -159,8 +159,7 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		var err error
 		engine.Sensors, err = NewSensorRegistry(dir)
 		if err != nil {
-			cancel()
-			return nil, fmt.Errorf("loading sensor identity: %w", err)
+			return nil, engine.abandon(fmt.Errorf("loading sensor identity: %w", err))
 		}
 	}
 
@@ -175,14 +174,7 @@ func NewEngine(cfg *Config) (*Engine, error) {
 			err = fmt.Errorf("bootstrap an active administrator using a shared write key before requiring named operators")
 		}
 		if err != nil {
-			cancel()
-			if engine.Operators != nil {
-				_ = engine.Operators.Close()
-			}
-			if engine.Sensors != nil {
-				_ = engine.Sensors.Close()
-			}
-			return nil, fmt.Errorf("loading operator identity: %w", err)
+			return nil, engine.abandon(fmt.Errorf("loading operator identity: %w", err))
 		}
 	}
 
@@ -194,17 +186,7 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		engine.Audit, auditErr = NewAuditService(engineAuditConfig(cfg))
 	}
 	if auditErr != nil {
-		cancel()
-		if engine.AuditReceiver != nil {
-			_ = engine.AuditReceiver.Close()
-		}
-		if engine.Operators != nil {
-			_ = engine.Operators.Close()
-		}
-		if engine.Sensors != nil {
-			_ = engine.Sensors.Close()
-		}
-		return nil, fmt.Errorf("loading durable audit: %w", auditErr)
+		return nil, engine.abandon(fmt.Errorf("loading durable audit: %w", auditErr))
 	}
 
 	// Add console alert handler if enabled
@@ -592,6 +574,9 @@ func (e *Engine) abandon(err error) error {
 	e.cancel()
 	if e.AlertWebhooks != nil {
 		e.AlertWebhooks.Stop()
+	}
+	if e.Exposure != nil {
+		_ = e.Exposure.Close()
 	}
 	if e.Audit != nil {
 		_ = e.Audit.Close()

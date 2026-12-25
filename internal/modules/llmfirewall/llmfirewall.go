@@ -2098,7 +2098,7 @@ func (f *Firewall) analyzeMisinformation(event *core.SecurityEvent) {
 			alerts = append(alerts, agencyAlert{
 				alertType: "misinformation_dangerous_advice",
 				severity:  core.SeverityHigh,
-				title:     fmt.Sprintf("Potentially Dangerous %s Advice", strings.Title(claimType)),
+				title:     fmt.Sprintf("Potentially Dangerous %s Advice", strings.ToUpper(claimType[:1])+claimType[1:]),
 				desc: fmt.Sprintf("Output contains specific %s advice that could cause harm if hallucinated",
 					claimType),
 			})

@@ -697,7 +697,7 @@ func (i *Interceptor) handleWiperActivity(event *core.SecurityEvent) {
 	} else if pattern == "random_fill" {
 		desc += ". Write pattern: random data overwrite. MITRE ATT&CK T1561.001: Disk Content Wipe."
 	} else {
-		desc += fmt.Sprintf(". MITRE ATT&CK T1561: Disk Wipe.")
+		desc += ". MITRE ATT&CK T1561: Disk Wipe."
 	}
 
 	// Track cumulative wipe activity — escalate to active response on rapid wiping

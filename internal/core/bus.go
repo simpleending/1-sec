@@ -36,6 +36,7 @@ type EventBus struct {
 	damaged          sync.Map // unused parts of the store that were reported
 	logger           zerolog.Logger
 	mu               sync.RWMutex
+	closeOnce        sync.Once
 	subs             []*nats.Subscription
 	// The independent consumers drain before their corresponding handlers stop.
 	goDeliveries    deliveryGate
@@ -242,13 +243,24 @@ func ownDataDir(dir string, logger zerolog.Logger) (*os.File, error) {
 	return f, nil
 }
 
-func openEventBus(cfg *BusConfig, logger zerolog.Logger) (*EventBus, error) {
+func openEventBus(cfg *BusConfig, logger zerolog.Logger) (retBus *EventBus, retErr error) {
 	bus := &EventBus{
 		reportingEpochMS: time.Now().UnixMilli(),
 		logger:           logger.With().Str("component", "event_bus").Logger(),
 		subs:             make([]*nats.Subscription, 0),
 		metrics:          &BusMetrics{},
 	}
+	defer func() {
+		if retErr != nil {
+			if bus.nc != nil {
+				bus.nc.Close()
+			}
+			if ns := bus.server(); ns != nil {
+				ns.Shutdown()
+				ns.WaitForShutdown()
+			}
+		}
+	}()
 
 	if cfg.Embedded {
 		var err error
@@ -735,36 +747,41 @@ func (b *EventBus) SubscribeToAllEvents(handler func(event *SecurityEvent)) erro
 	return err
 }
 
-// Close shuts down the event bus.
+// Close shuts down the event bus. It is safe to call more than once.
 func (b *EventBus) Close() error {
-	if b.observerReports != nil {
-		b.observerReports.cancel()
+	if b == nil {
+		return nil
 	}
-	b.mu.Lock()
-	for _, sub := range b.subs {
-		_ = sub.Unsubscribe()
-	}
-	b.subs = nil
-	b.mu.Unlock()
+	b.closeOnce.Do(func() {
+		if b.observerReports != nil {
+			b.observerReports.cancel()
+		}
+		b.mu.Lock()
+		for _, sub := range b.subs {
+			_ = sub.Unsubscribe()
+		}
+		b.subs = nil
+		b.mu.Unlock()
 
-	if b.watchStop != nil {
-		close(b.watchStop)
-		<-b.watchDone
-		b.watchStop = nil
-	}
-	if b.nc != nil {
-		b.nc.Close()
-	}
+		if b.watchStop != nil {
+			close(b.watchStop)
+			<-b.watchDone
+			b.watchStop = nil
+		}
+		if b.nc != nil {
+			b.nc.Close()
+		}
 
-	if ns := b.server(); ns != nil {
-		ns.Shutdown()
-		ns.WaitForShutdown()
-		b.logger.Info().Msg("embedded NATS server stopped")
-	}
-	if b.owner != nil {
-		_ = b.owner.Close()
-		b.owner = nil
-	}
+		if ns := b.server(); ns != nil {
+			ns.Shutdown()
+			ns.WaitForShutdown()
+			b.logger.Info().Msg("embedded NATS server stopped")
+		}
+		if b.owner != nil {
+			_ = b.owner.Close()
+			b.owner = nil
+		}
+	})
 
 	return nil
 }
@@ -837,7 +854,7 @@ func (b *EventBus) SubscribeToRustMatches(ctx context.Context, handler func(data
 		return err
 	}
 	if !b.rustDeliveries.attach(sub) {
-		return fmt.Errorf("Rust match receiver is not accepting new bindings")
+		return fmt.Errorf("rust match receiver is not accepting new bindings")
 	}
 	return nil
 }

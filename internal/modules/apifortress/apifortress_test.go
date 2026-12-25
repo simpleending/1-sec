@@ -321,7 +321,7 @@ func TestBFLADetector_AdminPath_NonAdmin(t *testing.T) {
 	d := NewBFLADetector()
 	v := d.Check("user1", "user", "GET", "/admin/dashboard", "10.0.0.1")
 	if v == nil {
-		t.Error("expected BFLA violation for user accessing /admin")
+		t.Fatal("expected BFLA violation for user accessing /admin")
 	}
 	if v.Severity != core.SeverityCritical {
 		t.Errorf("Severity = %v, want Critical", v.Severity)
@@ -383,7 +383,7 @@ func TestBFLADetector_RepeatedViolations_EscalatesSeverity(t *testing.T) {
 	}
 	v := d.Check("repeat_offender", "user", "GET", "/normal", "10.0.0.1")
 	if v == nil {
-		t.Error("expected BFLA for repeat offender (>5 violations)")
+		t.Fatal("expected BFLA for repeat offender (>5 violations)")
 	}
 	if v.Severity != core.SeverityCritical {
 		t.Errorf("Severity = %v, want Critical for repeat offender", v.Severity)
@@ -474,7 +474,7 @@ func TestDataExposure_SensitiveCredentials(t *testing.T) {
 	body := `{"user": "alice", "password": "mysecret123", "status": "ok"}`
 	finding := d.Check("/api/users/1", "GET", body, 0)
 	if finding == nil {
-		t.Error("expected finding for password in response")
+		t.Fatal("expected finding for password in response")
 	}
 	if finding.Severity != core.SeverityCritical {
 		t.Errorf("Severity = %v, want Critical", finding.Severity)
@@ -668,7 +668,7 @@ func TestSSRFDetector_CloudMetadata(t *testing.T) {
 	d := NewSSRFViaAPIDetector()
 	result := d.Check("/api/fetch", `{"url":"http://169.254.169.254/latest/meta-data/"}`, "")
 	if result == nil {
-		t.Error("expected SSRF finding for AWS metadata endpoint")
+		t.Fatal("expected SSRF finding for AWS metadata endpoint")
 	}
 	if result.Severity != core.SeverityCritical {
 		t.Errorf("Severity = %v, want Critical for cloud metadata SSRF", result.Severity)

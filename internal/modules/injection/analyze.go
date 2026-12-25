@@ -882,7 +882,7 @@ func truncate(s string, maxLen int) string {
 // using the FileSentinel. This catches polyglot files, embedded executables,
 // shellcode, and malformed headers that regex patterns can't detect.
 func (s *Shield) analyzeFileUpload(event *core.SecurityEvent) {
-	if event.RawData == nil || len(event.RawData) == 0 {
+	if len(event.RawData) == 0 {
 		return
 	}
 
