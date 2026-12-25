@@ -72,7 +72,9 @@ func (m *Manager) Run(ctx context.Context) {
 		case r := <-m.firmware:
 			m.acceptFirmware(r)
 		case <-timer.C:
-			timer.Reset(m.refresh(host))
+			delay := m.refresh(host)
+			m.EmitAlerts()
+			timer.Reset(delay)
 		}
 	}
 }

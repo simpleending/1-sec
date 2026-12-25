@@ -251,7 +251,11 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		if dir == "" {
 			dir = filepath.Join(cfg.Bus.DataDir, "exposure")
 		}
-		m, err := exposure.Open(cfg.Exposure, dir, exposure.Options{Restrict: RestrictPrivatePath, Lock: lockSensorRegistry})
+		m, err := exposure.Open(cfg.Exposure, dir, exposure.Options{
+			Restrict: RestrictPrivatePath,
+			Lock:     lockSensorRegistry,
+			OnAlert:  engine.handleExposureAlert,
+		})
 		if err != nil {
 			engine.ExposureError = "Cannot open private inventory state; inspect the engine log."
 			engine.Logger.Warn().Err(err).Msg("exposure inventory unavailable; other protections remain active")
@@ -260,6 +264,66 @@ func NewEngine(cfg *Config) (*Engine, error) {
 		}
 	}
 	return engine, nil
+}
+
+func exposureSeverity(s string) Severity {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "critical":
+		return SeverityCritical
+	case "high":
+		return SeverityHigh
+	case "medium":
+		return SeverityMedium
+	case "low":
+		return SeverityLow
+	default:
+		return SeverityInfo
+	}
+}
+
+// handleExposureAlert routes deduplicated offline exposure findings into the
+// alert pipeline as observation-only alerts with deterministic remediation advice.
+func (e *Engine) handleExposureAlert(n exposure.AlertNotice) {
+	if e == nil || e.Pipeline == nil {
+		return
+	}
+	sev := exposureSeverity(n.Severity)
+	ev := NewSecurityEvent("exposure", "exposure_"+n.Kind, sev, n.Description)
+	ev.ObservationOnly = true
+	alert := NewAlert(ev, n.Title, n.Description)
+	alert.Metadata["asset_id"] = n.AssetID
+	if n.AssetName != "" {
+		alert.Metadata["asset_name"] = n.AssetName
+	}
+	if n.AssetKind != "" {
+		alert.Metadata["asset_kind"] = n.AssetKind
+	}
+	if n.AssetGroup != "" {
+		alert.Metadata["asset_group"] = n.AssetGroup
+	}
+	if n.DeviceClass != "" {
+		alert.Metadata["device_class"] = n.DeviceClass
+	}
+	alert.Metadata["component"] = n.Component
+	if n.Version != "" {
+		alert.Metadata["version"] = n.Version
+	}
+	alert.Metadata["advisory"] = n.Advisory
+	alert.Metadata["exposure_status"] = n.Status
+	alert.Metadata["fix_state"] = n.FixState
+	if n.FixedVersion != "" {
+		alert.Metadata["fixed_version"] = n.FixedVersion
+	}
+	alert.Metadata["known_exploited"] = n.KnownExploited
+	alert.Metadata["advice_action"] = n.Advice.Action
+	alert.Metadata["isolation_allowed"] = n.Advice.IsolationAllowed
+	if n.Advice.IsolationRefusedReason != "" {
+		alert.Metadata["isolation_refused_reason"] = n.Advice.IsolationRefusedReason
+	}
+	if n.Advice.Summary != "" {
+		alert.Mitigations = []string{n.Advice.Summary}
+	}
+	e.Pipeline.Process(alert)
 }
 
 // Start initializes the event bus, starts all modules, and begins processing.

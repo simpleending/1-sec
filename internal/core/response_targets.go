@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/1sec-project/1sec/internal/exposure"
 )
 
 // responseActions are the words policies and approval settings may use.
@@ -142,13 +144,40 @@ func hasText(alert *Alert, key string) bool { s, _ := alert.Metadata[key].(strin
 func (e *BlockIPExecutor) missingTarget(alert *Alert) string { return missingAddress(alert) }
 
 func (e *DropConnectionExecutor) missingTarget(alert *Alert) string {
+	if refused := excludedIsolationTarget(alert); refused != "" {
+		return refused
+	}
 	if e.os() == "windows" {
 		return errDropOnWindows.Error()
 	}
 	return missingAddress(alert)
 }
 
+// excludedIsolationTarget refuses automatic network isolation for plant/OT,
+// medical, and uplink/connection-carrying devices. Both live and dry-run paths
+// check this so dry-run never announces an isolation that would be refused.
+func excludedIsolationTarget(alert *Alert) string {
+	if alert == nil || alert.Metadata == nil {
+		return ""
+	}
+	if reason, _ := alert.Metadata["isolation_refused_reason"].(string); reason != "" {
+		return reason
+	}
+	class, _ := alert.Metadata["device_class"].(string)
+	group, _ := alert.Metadata["asset_group"].(string)
+	name, _ := alert.Metadata["asset_name"].(string)
+	assetID, _ := alert.Metadata["asset_id"].(string)
+	devType, _ := alert.Metadata["device_type"].(string)
+	if excluded, reason := exposure.ExcludedDeviceClass(class, group, name, assetID, devType); excluded {
+		return reason
+	}
+	return ""
+}
+
 func missingAddress(alert *Alert) string {
+	if refused := excludedIsolationTarget(alert); refused != "" {
+		return refused
+	}
 	ip, _ := alert.Metadata["source_ip"].(string)
 	if ip == "" {
 		return "the alert names no source address"

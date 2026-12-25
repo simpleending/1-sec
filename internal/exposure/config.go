@@ -37,10 +37,11 @@ type Config struct {
 }
 
 type AssetConfig struct {
-	ID    string `yaml:"id" json:"id"`
-	Name  string `yaml:"name,omitempty" json:"name,omitempty"`
-	Group string `yaml:"group,omitempty" json:"group,omitempty"`
-	Kind  string `yaml:"kind" json:"kind"`
+	ID          string `yaml:"id" json:"id"`
+	Name        string `yaml:"name,omitempty" json:"name,omitempty"`
+	Group       string `yaml:"group,omitempty" json:"group,omitempty"`
+	Kind        string `yaml:"kind" json:"kind"`
+	DeviceClass string `yaml:"device_class,omitempty" json:"device_class,omitempty"`
 	// SensorID permits signed firmware reports from one enrolled sensor.
 	SensorID string `yaml:"sensor_id,omitempty" json:"-"`
 }
@@ -120,8 +121,8 @@ func (c Config) Validate() error {
 		if !validID(a.ID) || assets[a.ID] != "" {
 			return fmt.Errorf("exposure.assets[%d].id is invalid or repeated", i)
 		}
-		if clean(a.Name, 128) != a.Name || clean(a.Group, 128) != a.Group {
-			return fmt.Errorf("exposure.assets[%d] name or group has unsupported characters", i)
+		if clean(a.Name, 128) != a.Name || clean(a.Group, 128) != a.Group || clean(a.DeviceClass, 64) != a.DeviceClass {
+			return fmt.Errorf("exposure.assets[%d] name, group or device_class has unsupported characters", i)
 		}
 		switch a.Kind {
 		case "host", "device", "image", "application":

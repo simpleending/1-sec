@@ -209,6 +209,9 @@ func (e *BlockIPExecutor) Execute(ctx context.Context, alert *Alert, rule Respon
 	if !sensorResponseAllowed(alert, ActionBlockIP) {
 		return "", "", fmt.Errorf("sensor does not authorize containment")
 	}
+	if refused := excludedIsolationTarget(alert); refused != "" {
+		return "", "", fmt.Errorf("BlockIPExecutor: %s", refused)
+	}
 	ip, _ := alert.Metadata["source_ip"].(string)
 	if ip == "" {
 		return "", "", fmt.Errorf("no source_ip in alert metadata")
@@ -597,6 +600,9 @@ func (e *DropConnectionExecutor) Validate(rule ResponseRule) error { return nil 
 func (e *DropConnectionExecutor) Execute(ctx context.Context, alert *Alert, rule ResponseRule, logger zerolog.Logger) (string, string, error) {
 	if !sensorResponseAllowed(alert, ActionDropConnection) {
 		return "", "", fmt.Errorf("sensor does not authorize containment")
+	}
+	if refused := excludedIsolationTarget(alert); refused != "" {
+		return "", "", fmt.Errorf("DropConnectionExecutor: %s", refused)
 	}
 	ip, _ := alert.Metadata["source_ip"].(string)
 	port, _ := alert.Metadata["dest_port"].(string)

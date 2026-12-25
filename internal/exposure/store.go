@@ -34,6 +34,7 @@ type Options struct {
 	Restrict func(path string, directory bool) error
 	Lock     func(*os.File) error
 	Now      func() time.Time
+	OnAlert  func(AlertNotice)
 }
 
 // report is the latest accepted inventory for one asset, format and label.
@@ -171,9 +172,11 @@ type Manager struct {
 	firmware      chan firmwareReport
 	sensorRefused atomic.Int64
 
-	pollMu sync.Mutex
-	polls  map[string]retry
-	local  retry
+	pollMu  sync.Mutex
+	polls   map[string]retry
+	local   retry
+	alertMu sync.Mutex
+	alerted map[string]string
 }
 
 // Open loads existing state. It refuses foreign, newer or damaged files and
@@ -344,6 +347,7 @@ func (m *Manager) load() error {
 		return err
 	}
 	m.current.Store(s)
+	m.EmitAlerts()
 	return nil
 }
 
@@ -651,6 +655,12 @@ func (m *Manager) accept(in Import, origin string) (Receipt, error) {
 	r.Digest = digest(string(content), v.artifact, v.platform, fmt.Sprint(r.Complete))
 	receipt := Receipt{Status: "accepted", Asset: r.Asset, Records: len(r.Components), Complete: r.Complete, Skipped: r.Skipped, Unsupported: r.Unsupported, Duplicates: r.Duplicates, ObservedAt: r.ObservedAt}
 
+	emitAlerts := false
+	defer func() {
+		if emitAlerts {
+			m.EmitAlerts()
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur := m.current.Load()
@@ -689,6 +699,7 @@ func (m *Manager) accept(in Import, origin string) (Receipt, error) {
 		return Receipt{}, err
 	}
 	m.current.Store(next)
+	emitAlerts = true
 	return receipt, nil
 }
 
@@ -717,6 +728,12 @@ func (m *Manager) ImportAdvisories(feed string, data []byte) (Receipt, error) {
 		return Receipt{}, reject(ErrInput, "%v", err)
 	}
 	receipt := Receipt{Status: "accepted", Feed: feed, Records: len(p.records) + len(p.exploited), Complete: p.complete, Skipped: p.rejected, Unsupported: p.outOfScope, Duplicates: p.duplicates, ObservedAt: p.generated}
+	emitAlerts := false
+	defer func() {
+		if emitAlerts {
+			m.EmitAlerts()
+		}
+	}()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	cur := m.current.Load()
@@ -785,6 +802,7 @@ func (m *Manager) ImportAdvisories(feed string, data []byte) (Receipt, error) {
 		return Receipt{}, err
 	}
 	m.current.Store(next)
+	emitAlerts = true
 	// Lifecycle can be rebuilt from the two inputs, so a failure here is
 	// reported without discarding the committed snapshot.
 	if err := m.saveInventory(next); err != nil {
