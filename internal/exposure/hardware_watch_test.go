@@ -131,7 +131,7 @@ func TestHardwareWatch32SyntheticDevices(t *testing.T) {
 		"advisories": []map[string]any{
 			{
 				"id": "CVE-2026-1001", "modified": now.Add(-2 * time.Hour).Format(time.RFC3339),
-				"summary": "Auth bypass in Acme Cam100 firmware",
+				"summary":           "Auth bypass in Acme Cam100 firmware",
 				"database_specific": map[string]any{"severity": "HIGH"},
 				"affected": []map[string]any{{
 					"package": map[string]any{"ecosystem": "firmware:acme", "name": "cam100"},
@@ -140,7 +140,7 @@ func TestHardwareWatch32SyntheticDevices(t *testing.T) {
 			},
 			{
 				"id": "CVE-2026-1002", "modified": now.Add(-2 * time.Hour).Format(time.RFC3339),
-				"summary": "Remote command execution in Acme RouterX",
+				"summary":           "Remote command execution in Acme RouterX",
 				"database_specific": map[string]any{"severity": "CRITICAL"},
 				"affected": []map[string]any{{
 					"package": map[string]any{"ecosystem": "firmware:acme", "name": "routerx"},
@@ -149,7 +149,7 @@ func TestHardwareWatch32SyntheticDevices(t *testing.T) {
 			},
 			{
 				"id": "CVE-2026-1003", "modified": now.Add(-2 * time.Hour).Format(time.RFC3339),
-				"summary": "Buffer overflow in Acme SensorA",
+				"summary":           "Buffer overflow in Acme SensorA",
 				"database_specific": map[string]any{"severity": "MEDIUM"},
 				"affected": []map[string]any{{
 					"package": map[string]any{"ecosystem": "firmware:acme", "name": "sensora"},
@@ -158,7 +158,7 @@ func TestHardwareWatch32SyntheticDevices(t *testing.T) {
 			},
 			{
 				"id": "CVE-2026-1004", "modified": now.Add(-2 * time.Hour).Format(time.RFC3339),
-				"summary": "Privilege escalation in Acme SwitchPro",
+				"summary":           "Privilege escalation in Acme SwitchPro",
 				"database_specific": map[string]any{"severity": "HIGH"},
 				"affected": []map[string]any{{
 					"package": map[string]any{"ecosystem": "firmware:acme", "name": "switchpro"},
@@ -167,7 +167,7 @@ func TestHardwareWatch32SyntheticDevices(t *testing.T) {
 			},
 			{
 				"id": "CVE-2026-1005", "modified": now.Add(-2 * time.Hour).Format(time.RFC3339),
-				"summary": "Unpatched Modbus flaw in Acme PLC5",
+				"summary":           "Unpatched Modbus flaw in Acme PLC5",
 				"database_specific": map[string]any{"severity": "CRITICAL"},
 				"affected": []map[string]any{{
 					"package": map[string]any{"ecosystem": "firmware:acme", "name": "plc5"},
@@ -176,7 +176,7 @@ func TestHardwareWatch32SyntheticDevices(t *testing.T) {
 			},
 			{
 				"id": "CVE-2026-1006", "modified": now.Add(-2 * time.Hour).Format(time.RFC3339),
-				"summary": "Unpatched network flaw in Acme Pump1",
+				"summary":           "Unpatched network flaw in Acme Pump1",
 				"database_specific": map[string]any{"severity": "CRITICAL"},
 				"affected": []map[string]any{{
 					"package": map[string]any{"ecosystem": "firmware:acme", "name": "pump1"},
@@ -185,7 +185,7 @@ func TestHardwareWatch32SyntheticDevices(t *testing.T) {
 			},
 			{
 				"id": "CVE-2026-1007", "modified": now.Add(-2 * time.Hour).Format(time.RFC3339),
-				"summary": "Unpatched RTSP flaw in Acme LegacyCam",
+				"summary":           "Unpatched RTSP flaw in Acme LegacyCam",
 				"database_specific": map[string]any{"severity": "HIGH"},
 				"affected": []map[string]any{{
 					"package": map[string]any{"ecosystem": "firmware:acme", "name": "legacycam"},
@@ -194,7 +194,7 @@ func TestHardwareWatch32SyntheticDevices(t *testing.T) {
 			},
 			{
 				"id": "CVE-2026-1008", "modified": now.Add(-2 * time.Hour).Format(time.RFC3339),
-				"summary": "End-of-life product Acme OldBox",
+				"summary":           "End-of-life product Acme OldBox",
 				"database_specific": map[string]any{"severity": "HIGH"},
 				"affected": []map[string]any{{
 					"package": map[string]any{"ecosystem": "firmware:acme", "name": "oldbox"},

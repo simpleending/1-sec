@@ -34,16 +34,8 @@ var operatorViews = map[string]operatorView{
 }
 
 func listOperatorViews(w io.Writer) {
-	names := make([]string, 0, len(operatorViews))
-	for k := range operatorViews {
-		names = append(names, k)
-	}
-	sort.Strings(names)
-	fmt.Fprintln(w, "LOCAL DASHBOARD · available views")
-	for _, k := range names {
-		fmt.Fprintf(w, "  %-18s %s\n", k, operatorViews[k].title)
-	}
-	fmt.Fprintln(w, "\n1sec dashboard --view alerts --once   •   --filter TEXT, --raw or --notify (alerts only)\n1sec dashboard --exposure            •   enrolled inventory and advisory coverage\n1sec help dashboard                  •   reviewed local changes and migration")
+	columns, _ := bannerPresentation(w)
+	fmt.Fprintln(w, namedViewCatalog(operatorViews, columns))
 }
 
 type operatorNotice struct{ seen map[string]bool }
@@ -121,6 +113,18 @@ func operatorSnapshot(raw []byte, filter string, rawOutput bool) (string, error)
 		}
 		return b.String(), nil
 	}
+	// A valid but empty response is empty even if a filter is active.
+	// Do this after the raw branch so JSON output is unchanged.
+	switch root := v.(type) {
+	case map[string]any:
+		if len(root) == 0 {
+			return "  No fields were reported.", nil
+		}
+	case []any:
+		if len(root) == 0 {
+			return "  No rows were reported.", nil
+		}
+	}
 	needle := strings.ToLower(filter)
 	lines := make([]string, 0, 32)
 	scanned := 0
@@ -138,6 +142,9 @@ func operatorSnapshot(raw []byte, filter string, rawOutput bool) (string, error)
 		}
 		emit := func(value string) {
 			label := monitorFit(strings.ReplaceAll(path, "_", " "), 130)
+			if strings.TrimSpace(label) == "" {
+				label = "(unnamed)"
+			}
 			v := monitorFit(value, 320)
 			if needle == "" || strings.Contains(strings.ToLower(label+" "+v), needle) {
 				lines = append(lines, fmt.Sprintf("  %s: %s", label, v))
@@ -187,7 +194,11 @@ func operatorSnapshot(raw []byte, filter string, rawOutput bool) (string, error)
 	}
 	walk("", v, 0)
 	if len(lines) == 0 {
-		lines = append(lines, "  No displayed fields match.")
+		if needle == "" {
+			lines = append(lines, "  No fields fit the display limits.")
+		} else {
+			lines = append(lines, "  No displayed fields match.")
+		}
 	}
 	if clipped {
 		lines = append(lines, "  … Display limited. Use --once --raw for the full authorized response.")
@@ -223,7 +234,8 @@ func watchOperatorView(ctx context.Context, out io.Writer, read monitorRead, opt
 			fmt.Fprint(out, "\x1b[H\x1b[2J")
 		}
 		if err != nil {
-			fmt.Fprintf(out, "%s unavailable: %s. No cached results are shown.\n", v.title, monitorFit(err.Error(), 100))
+			columns, _ := bannerPresentation(out)
+			fmt.Fprintln(out, namedViewUnavailable(v.title, err.Error(), columns))
 			if opt.once {
 				return fmt.Errorf("%s unavailable", v.title)
 			}
@@ -231,10 +243,11 @@ func watchOperatorView(ctx context.Context, out io.Writer, read monitorRead, opt
 				notices.seen = nil
 			}
 		} else {
+			columns := 0
 			if !raw {
-				fmt.Fprintf(out, "1-SEC / %s\n\n", v.title)
+				columns, _ = bannerPresentation(out)
 			}
-			fmt.Fprintln(out, value)
+			fmt.Fprintln(out, namedViewFrame(v.title, value, raw, columns))
 			if notify {
 				nctx, stop := context.WithTimeout(ctx, monitorBudget)
 				page, nerr := read(nctx, "/api/v1/alerts?limit=100&min_severity=HIGH")

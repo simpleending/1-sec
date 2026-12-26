@@ -2,8 +2,8 @@ apiVersion: v2
 name: 1sec
 description: 1SEC — All-in-One Modular Cybersecurity Defense Platform
 type: application
-version: 0.3.7
-appVersion: "0.6.9"
+version: 0.3.8
+appVersion: "0.7.0"
 home: https://1-sec.dev
 sources:
   - https://github.com/simpleending/1-sec

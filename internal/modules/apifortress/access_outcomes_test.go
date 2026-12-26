@@ -125,13 +125,29 @@ func TestCompletedAccessStatusMustBeARealHTTPStatus(t *testing.T) {
 // The embedded broker only listens on a random loopback port; all input is a
 // disposable access log with ordinary responses, not requests to any service.
 func TestCompletedAccessLocalNginxContract(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	t.Run("individual_appends", func(t *testing.T) { checkAccessWrites(t, false) })
+	t.Run("single_batch", func(t *testing.T) { checkAccessWrites(t, true) })
+}
+
+func checkAccessWrites(t *testing.T, batch bool) {
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	bus, err := core.NewEventBus(&core.BusConfig{Embedded: true, Port: -1, DataDir: t.TempDir()}, zerolog.Nop())
+	// The original ten seconds include setup. Report the failing phase rather
+	// than attributing a late setup to lost events.
+	checkTime := func(phase string) {
+		t.Helper()
+		if err := ctx.Err(); err != nil {
+			t.Fatalf("%s after %s: %v", phase, time.Since(start), err)
+		}
+	}
+	root := t.TempDir()
+	bus, err := core.NewEventBus(&core.BusConfig{Embedded: true, Port: -1, DataDir: filepath.Join(root, "bus")}, zerolog.Nop())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer bus.Close()
+	checkTime("starting the embedded bus")
 	events := make(chan *core.SecurityEvent, 4)
 	if err := bus.SubscribeToAllEvents(func(event *core.SecurityEvent) {
 		select {
@@ -141,30 +157,51 @@ func TestCompletedAccessLocalNginxContract(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	logFile := filepath.Join(t.TempDir(), "access.log")
-	if err := os.WriteFile(logFile, nil, 0600); err != nil {
+	// Open the empty fixture once and keep the same file through startup.
+	// Start the reader on the empty file before the first append in both cases.
+	logFile := filepath.Join(root, "access.log")
+	file, err := os.OpenFile(logFile, os.O_CREATE|os.O_EXCL|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
 		t.Fatal(err)
+	}
+	defer func() {
+		if file != nil {
+			_ = file.Close()
+		}
+	}()
+	var rows []string
+	expected := make(map[string]bool)
+	for i, status := range []int{200, 503, 200} {
+		rows = append(rows, fmt.Sprintf(`192.0.2.23 - - [12/Dec/2026:10:00:00 +0000] "GET /availability?sample=%d HTTP/1.1" %d 256 "-" "fixture"`+"\n", i, status))
+		expected[fmt.Sprintf("http_request /availability?sample=%d %d", i, status)] = true
+	}
+	expected["http_response /availability?sample=1 503"] = true
+	if batch {
+		rows = []string{strings.Join(rows, "")}
 	}
 	tailer := collect.NewNginxCollector(logFile, "availability-fixture")
 	if err := tailer.Start(ctx, bus, zerolog.Nop()); err != nil {
 		t.Fatal(err)
 	}
-	defer tailer.Stop()
-	file, err := os.OpenFile(logFile, os.O_APPEND|os.O_WRONLY, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, status := range []int{200, 503, 200} {
-		if _, err = fmt.Fprintf(file, `192.0.2.23 - - [12/Dec/2026:10:00:00 +0000] "GET /availability?sample=%d HTTP/1.1" %d 256 "-" "fixture"`+"\n", i, status); err != nil {
-			break
+	stopped := false
+	defer func() {
+		if !stopped {
+			_ = tailer.Stop()
+		}
+	}()
+	checkTime("starting the fixture reader")
+	for i, row := range rows {
+		if _, err := file.WriteString(row); err != nil {
+			t.Fatalf("fixture write %d: %v", i+1, err)
 		}
 	}
-	if cerr := file.Close(); err == nil {
-		err = cerr
-	}
+	err = file.Close()
+	file = nil
 	if err != nil {
 		t.Fatal(err)
 	}
+	checkTime("writing the three fixture rows")
+	t.Logf("fixture ready and closed after %s", time.Since(start))
 	f := startedFortress(t, nil)
 	defer f.Stop()
 	requests, responses := 0, 0
@@ -174,6 +211,11 @@ func TestCompletedAccessLocalNginxContract(t *testing.T) {
 			if event.Source != "collector:availability-fixture" {
 				t.Fatalf("unexpected collector: %s", event.Source)
 			}
+			key := fmt.Sprintf("%s %v %v", event.Type, event.Details["path"], event.Details["status_code"])
+			if !expected[key] {
+				t.Fatalf("unexpected or repeated fixture observation %q", key)
+			}
+			delete(expected, key)
 			switch event.Type {
 			case "http_request":
 				requests++
@@ -187,6 +229,16 @@ func TestCompletedAccessLocalNginxContract(t *testing.T) {
 			t.Fatalf("local file tail / transport did not deliver the ordinary observations: %v", ctx.Err())
 		}
 	}
+	checkTime("receiving the four observations")
+	// Join the reader before inspecting its publication counters.
+	if err := tailer.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	stopped = true
+	metrics := bus.GetMetrics()
+	if len(expected) != 0 || metrics["events_published"] != 4 || metrics["events_failed"] != 0 {
+		t.Fatalf("missing %d observations, published %d, failed %d", len(expected), metrics["events_published"], metrics["events_failed"])
+	}
 	states := f.responseAnalyzer.endpoints.Values()
 	if requests != 3 || responses != 1 || len(states) != 1 {
 		t.Fatalf("got %d requests, %d responses, %d endpoint histories", requests, responses, len(states))
@@ -194,6 +246,8 @@ func TestCompletedAccessLocalNginxContract(t *testing.T) {
 	if states[0].totalRequests != 3 || states[0].errorCount != 1 {
 		t.Fatalf("double counted or lost a completion: %+v", states[0])
 	}
+	checkTime("checking completed requests")
+	t.Logf("writes=%d requests=%d responses=%d histories=%d errors=%d elapsed=%s", len(rows), requests, responses, len(states), states[0].errorCount, time.Since(start))
 }
 
 // Structured response integrations still contribute response bytes. A response

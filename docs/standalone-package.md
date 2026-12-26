@@ -38,11 +38,11 @@ Leaving these out doesn't remove a built-in module. Each setting below is off in
 
 AI explanations need a separately selected local or remote provider. Local rules don't.
 
-## What is still unproven for v0.6.9
+## Evidence for each release
 
-A release needs its own evidence for each target. Results from an earlier version don't carry over.
+Each release needs its own evidence for each target. Keep results for the standalone archive separate from the optional two-executable Rust bundle. An archive name or a build setting alone cannot establish the runtime dependencies of a download.
 
-- Final v0.6.9 archives, checksums and signatures.
+- Final archives matched to the selected version, target, verified checksums and signatures.
 - A clean-machine start for each of the six targets with no helper or provider present.
 - Installation, upgrade, rollback and removal on each supported system.
 - Useful behavior from each module on suitable input. Starting a module isn't proof of this.

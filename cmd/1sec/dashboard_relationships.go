@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 
 func renderRelationships(w io.Writer, data []byte) {
 	var response struct {
-		Hunt     *hunterReport `json:"file_hunt"`
+		Hunt     json.RawMessage `json:"file_hunt"`
 		Activity *struct {
 			Retained          *uint64           `json:"retained"`
 			Missing           *uint64           `json:"missing_scope"`
@@ -23,30 +24,40 @@ func renderRelationships(w io.Writer, data []byte) {
 			Conflicts         json.RawMessage   `json:"relationship_conflicts"`
 			RetainedConflicts json.RawMessage   `json:"retained_relationship_conflicts"`
 			Groups            []json.RawMessage `json:"groups"`
-			Files             *struct {
-				Seen         *uint64            `json:"observations"`
-				WithProcess  *uint64            `json:"with_process"`
-				Paths        *uint64            `json:"paths"`
-				Uncertain    *uint64            `json:"uncertain_paths"`
-				Reappeared   *uint64            `json:"reappearances"`
-				Unidentified *uint64            `json:"without_path"`
-				Recent       []core.FileHistory `json:"recent"`
-			} `json:"files"`
+			Files             json.RawMessage   `json:"files"`
 		} `json:"activity"`
 		Expired *uint64 `json:"source_expired_on_arrival"`
 		Drops   *uint64 `json:"source_queue_drops"`
 	}
 	if json.Unmarshal(data, &response) != nil {
-		fmt.Fprintln(w, "  Related activity unknown")
+		// Read each optional panel separately on malformed aggregate data.
+		var partial struct {
+			Hunt     json.RawMessage `json:"file_hunt"`
+			Activity *struct {
+				Files json.RawMessage `json:"files"`
+			} `json:"activity"`
+		}
+		if json.Unmarshal(data, &partial) == nil {
+			renderReportedIndex(w, partial.Hunt)
+			fmt.Fprintln(w, "  Related activity unknown")
+			if partial.Activity != nil && partial.Activity.Files != nil {
+				renderFileReceipts(w, partial.Activity.Files)
+			}
+		} else {
+			fmt.Fprintln(w, "  Related activity unknown")
+		}
 		return
 	}
-	response.Hunt.render(w)
+	renderReportedIndex(w, response.Hunt)
 	a := response.Activity
 	if a == nil {
 		return
 	}
 	if response.Drops == nil || a.Retained == nil || a.Total == nil || a.Missing == nil || a.Evicted == nil || a.Late == nil || a.Duplicates == nil || a.Groups == nil || uint64(len(a.Groups)) > *a.Total {
 		fmt.Fprintln(w, "  Related activity unknown")
+		if a.Files != nil {
+			renderFileReceipts(w, a.Files)
+		}
 		return
 	}
 	fmt.Fprintf(w, "  RELATED ACTIVITY  %d observations, %d overlapping groups in 15 min\n", *a.Retained, *a.Total)
@@ -63,19 +74,19 @@ func renderRelationships(w io.Writer, data []byte) {
 	for _, row := range a.Groups[:shown] {
 		renderRelationshipCandidate(w, row, *a.Retained, conflicts)
 	}
-	f := a.Files
-	if f == nil || f.Seen == nil || f.WithProcess == nil || f.Paths == nil || f.Uncertain == nil || f.Reappeared == nil || f.Unidentified == nil || *f.WithProcess > *f.Seen || *f.Uncertain > *f.Paths || *f.Paths > *f.Seen || *f.Reappeared > *f.Seen {
-		fmt.Fprintln(w, "  File evidence unknown")
-		return
-	}
-	fmt.Fprintf(w, "  FILE HISTORY  %d returns, %d paths, %d/%d with process, %d without path, %d uncertain paths\n", *f.Reappeared, *f.Paths, *f.WithProcess, *f.Seen, *f.Unidentified, *f.Uncertain)
-	for _, r := range f.Recent[:min(len(f.Recent), 5)] {
-		fmt.Fprintf(w, "  #%d  %s  %s  returns %d  digest %s  writer changes %d\n", r.Sequence, monitorFit(r.Source, 16), monitorFit(r.Change, 22), r.Reappearances, monitorFit(r.Comparison, 12), r.WriterChanges)
-		if r.AlertID != "" {
-			fmt.Fprintf(w, "    Linked alert %s\n", monitorFit(r.AlertID, 40))
+	renderFileReceipts(w, a.Files)
+	fmt.Fprintln(w, "  Shared context or a returning path alone does not establish an incident.")
+}
+
+func renderReportedIndex(w io.Writer, data json.RawMessage) {
+	var index *hunterReport
+	if len(data) > 0 {
+		if json.Unmarshal(data, &index) != nil {
+			fmt.Fprintln(w, "  File index unknown")
+		} else {
+			index.render(w)
 		}
 	}
-	fmt.Fprintln(w, "  Shared context or a returning path alone does not establish an incident.")
 }
 
 // Local presentation only: fields outside this allowlist cannot grant a review
@@ -162,6 +173,10 @@ func renderRelationshipCandidate(w io.Writer, data json.RawMessage, retained uin
 		fmt.Fprintln(w, "  Incomplete group")
 		return
 	}
+	if !validReceiptReferences(g.Sequences) {
+		fmt.Fprintln(w, "  Incomplete group. Observation references incomplete")
+		return
+	}
 	relation := g.Relationship
 	switch relation {
 	case "process", "file", "request", "agent run", "session":
@@ -170,6 +185,9 @@ func renderRelationshipCandidate(w io.Writer, data json.RawMessage, retained uin
 	}
 	fmt.Fprintf(w, "  #%d  candidate: %s  %d samples  kinds: %s\n", g.Sequences[0], relation, g.Samples, relationshipKinds(g.Kinds))
 	fmt.Fprintf(w, "    Transport: %s\n", relationshipTransport(g.Provenance))
+	if relation == "file" || relation == "process" && relationshipKinds(g.Kinds) != "unknown" && slices.Contains(g.Kinds, "file") {
+		renderReportedFileReferences(w, g.Sequences, g.Samples)
+	}
 	var first, last time.Time
 	if json.Unmarshal(g.First, &first) == nil && json.Unmarshal(g.Last, &last) == nil && !first.IsZero() && !last.IsZero() && !last.Before(first) && last.Sub(first) < 15*time.Minute {
 		fmt.Fprintf(w, "    Receipts (UTC): %s to %s\n", first.UTC().Format(time.RFC3339Nano), last.UTC().Format(time.RFC3339Nano))
@@ -209,13 +227,13 @@ func holdDetails(w io.Writer, items []core.GatewayHoldState) {
 }
 
 type hunterReport struct {
-	State   string               `json:"state"`
-	At      *time.Time           `json:"as_of"`
-	Through *uint64              `json:"through"`
-	Indexed *uint64              `json:"indexed"`
-	Skipped *uint64              `json:"skipped"`
-	Total   *uint64              `json:"total"`
-	Matches []core.FileHuntMatch `json:"matches"`
+	State   string            `json:"state"`
+	At      *time.Time        `json:"as_of"`
+	Through *uint64           `json:"through"`
+	Indexed *uint64           `json:"indexed"`
+	Skipped *uint64           `json:"skipped"`
+	Total   *uint64           `json:"total"`
+	Matches []json.RawMessage `json:"matches"`
 }
 
 func (h *hunterReport) render(w io.Writer) {
@@ -236,7 +254,14 @@ func (h *hunterReport) render(w io.Writer) {
 		return
 	}
 	fmt.Fprintf(w, "  RUST FILE HUNTER  %d indexed, %d excluded, %d groups through #%d at %s\n", *h.Indexed, *h.Skipped, *h.Total, *h.Through, h.At.UTC().Format(time.RFC3339))
-	for _, m := range h.Matches[:min(5, len(h.Matches))] {
+	shown := min(5, len(h.Matches))
+	fmt.Fprintf(w, "  Index groups  %d shown / %d returned / %d reported\n", shown, len(h.Matches), *h.Total)
+	for _, raw := range h.Matches[:shown] {
+		var m core.FileHuntMatch
+		if json.Unmarshal(raw, &m) != nil || !validReceiptReferences(m.Samples) || slices.ContainsFunc(m.Samples, func(n uint64) bool { return n > *h.Through }) {
+			fmt.Fprintln(w, "  Incomplete evidence")
+			continue
+		}
 		label := "Same reported digest"
 		if m.Relation == "same_writer" {
 			label = "Shared reported writer"
@@ -253,5 +278,6 @@ func (h *hunterReport) render(w io.Writer) {
 			fmt.Fprintf(w, "    Linked alert %s\n", monitorFit(m.Alerts[0], 40))
 		}
 	}
+	fmt.Fprintln(w, "  A shared writer or digest is not proof of file creation by another file.")
 	fmt.Fprintln(w, "  Review only. Backups or deployments can match. Current file presence is unknown.")
 }

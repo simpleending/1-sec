@@ -10,6 +10,18 @@ import (
 )
 
 func cmdHelp(subcmd string) {
+	if query, ok := helpFinderTopic(subcmd); ok {
+		views := make(map[string]string, len(operatorViews))
+		for id, view := range operatorViews {
+			views[id] = view.title
+		}
+		names := make([]string, 0, len(allModules))
+		for _, module := range allModules {
+			names = append(names, module.Name)
+		}
+		fmt.Print(finderHelp(query, views, names))
+		return
+	}
 	if !renderCommandHelp(subcmd, fmt.Printf, bold, dim) {
 		fmt.Fprintf(os.Stderr, red("error: ")+"unknown command %q — run '1sec help' for usage\n", subcmd)
 		os.Exit(1)
@@ -138,6 +150,17 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  %-28s  %s\n", "--format <fmt>", "Output format: table, json, csv")
 		printHelp("  %-28s  %s\n", "--tier <n>", "Filter by tier number (1-6)")
 		printHelp("  %-28s  %s\n", "--profile <name>", "Named profile to use")
+		printHelp("\n%s\n", bold("BUILT-IN IDENTIFIERS"))
+		if len(allModules) == 0 {
+			printHelp("  No names listed.\n")
+		}
+		for _, m := range allModules {
+			printHelp("  %s\n", m.Name)
+		}
+		printHelp("Catalog names and coverage notes.\n")
+		printHelp("Look up a view or module by name with 1sec help find or 1sec help find:ai.\n")
+		printHelp("Coverage notes: 1sec help find:kernel, 1sec help find:sidecar, 1sec help find:gemini.\n")
+		printHelp("Status is unverified.\n")
 	case "config":
 		printHelp("%s\n\n", bold("1sec config"))
 		printHelp("Show, validate, or modify the resolved configuration.\n\n")
@@ -259,6 +282,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("Poll the engine for status, delivery counters and recent alerts.\n")
 		printHelp("The overview is read-only. Rates need two samples from one bus lifetime.\n\n")
 		printHelp("Free terminal dashboard: no Fleet subscription required.\n")
+		printHelp("Look up a view or module by name with 1sec help find or 1sec help find:ai.\n")
+		printHelp("Coverage notes: 1sec help find:kernel, 1sec help find:sidecar, 1sec help find:gemini.\n")
 		printHelp("For the paid web dashboard, sign in to Fleet:\n  https://1-sec.dev/dashboard\n\n")
 		printHelp("%s\n\n", bold("FLAGS"))
 		printHelp("  %-28s  %s\n", "--once", "Print one plain snapshot and exit")
@@ -369,6 +394,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 		printHelp("  1sec threats --format csv --output threats.csv\n")
 	case "rust":
 		printHelp("%s\n\n", bold("1sec rust"))
+		printHelp("Both packages include all 16 modules. The Rust sidecar is a separate program.\n")
+		printHelp("A reported flag alone cannot establish sidecar health.\n\n")
 		printHelp("Check the Rust sidecar engine status — running state, config,\n")
 		printHelp("worker count, pattern matching settings, and packet capture.\n\n")
 		printHelp("%s\n\n", bold("FLAGS"))
@@ -538,6 +565,8 @@ func renderCommandHelp(subcmd string, printHelp func(string, ...any) (int, error
 	case "help":
 		printHelp("%s\n\n", bold("1sec help [command]"))
 		printHelp("Show all commands, or the flags and examples for one command.\n")
+		printHelp("Look up a view or module by name with 1sec help find or 1sec help find:ai.\n")
+		printHelp("Coverage notes: 1sec help find:kernel, 1sec help find:sidecar, 1sec help find:gemini.\n")
 	default:
 		return false
 	}

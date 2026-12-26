@@ -4,6 +4,12 @@
 
 The [per-module ledger](module-acceptance.csv) lists the canonical runtime name, source package, in-process input dependency, two receipt outcomes, known limit and pending gate for every built-in. The fixture contract is `internal/builtin/inputs_test.go:TestInputEvidenceCatalog`. The examples are supplied, fictional records, not an inventory collected from hosts. None requires a model account, an external provider, an active network sensor, a customer dataset or a running response engine.
 
+## Comparing results across releases
+
+A catalog entry establishes a name. The historical examples below describe a specific input and its expected display. For a later release, record the exact package, module ID, input scope, expected result, observed result and supporting evidence separately for each of the 16 modules. Keep missing, unsupported and untested cases visible.
+
+For a product comparison, identify the edition, platform, workload, measurement window, optional components and comparable quality limits on both sides. Report missing results and repeated trials. Published hardware requirements and test samples alone cannot establish an advantage in accuracy, cost or speed.
+
 ## Reading the results
 
 - **Reported** means the selected fields arrived in an acceptable form, not that their producer is trusted, the field values are independently verified, or all assets are covered. A receipt is not an alert.

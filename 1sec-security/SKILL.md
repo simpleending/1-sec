@@ -9,7 +9,7 @@ compatibility: >
   Documentation only. No tools, binary, network access, credentials or elevated privileges are required.
 metadata:
   author: simpleending
-  version: "0.6.9"
+  version: "0.7.0"
   source_repository: "https://github.com/simpleending/1-sec"
   security_policy: "https://github.com/simpleending/1-sec/blob/main/SECURITY.md"
   env_vars: []
@@ -17,6 +17,9 @@ metadata:
 ---
 
 # 1-SEC read-only advisor
+
+This copy accompanies the v0.7.0 source. Examples labeled v0.6.9 apply only
+to that release. Match every file and verification guide to its own release tag.
 
 This skill explains 1-SEC and prepares a text plan. It does not operate
 the engine, the deployment host, or any connected system.

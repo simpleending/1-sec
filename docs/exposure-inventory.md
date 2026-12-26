@@ -1,6 +1,19 @@
 # Exposure inventory
 Answer two separate questions: which *enrolled assets have reported*, and which observed versions match the advisories the operator supplied? A zero count with no reports or an out-of-date feed is not an all-clear. No probe, exploit, remote discovery, automatic patch or quarantining is performed.
 
+## What a connection tells you
+
+A connection to the server does not establish which software a device runs. The report describes enrolled assets, versions supplied by the inventory and the advisory snapshot in use. Runtime Watcher is a separate module. A recent engine check-in does not date either snapshot.
+
+| Label in a findings export | What to check next |
+|---|---|
+| Fixed version published | Compare the reported build with the vendor notice for that edition and support channel. A backported repair may keep an older version number. Confirm installation separately. |
+| Vendor mitigation published | Read the current vendor notice. Keep the workaround and the repair status separate. |
+| No known fix | This snapshot contains no known fix. Review any vendor workaround and record who will recheck the notice and when. |
+| Fix unknown | Information is missing. Verify the source record before concluding that a patch is unavailable. |
+
+An outdated version alone cannot establish that a specific advisory applies. If the version is absent, the evidence is stale or the sources disagree, preserve that uncertainty. An empty page after the last result still has a reported total.
+
 ## Enable on one engine
 Add the following section to that engine's existing configuration, using credentials and an operating-system-private state directory. Disabled by default. A second tenant must use a separately credentialed engine and a separate state directory; report tags cannot switch its tenant.
 ```yaml

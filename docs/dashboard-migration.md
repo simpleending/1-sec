@@ -1,5 +1,11 @@
 # Dashboard migration in v0.6.7
 
+## Feature lookup in the 0.7.0 preview
+
+The v0.6.9 CLI lists terminal views with `1sec dashboard --views`. In builds with the new finder, use `1sec help find` to list terminal views and built-in modules without opening a report. Try `1sec help find:approval` for related views or `1sec help find:ai-analysis` for a module. Use `1sec help find:engine-parts` to locate a section of Live. The part after `find:` matches names, identifiers and selected coverage topics. Try `1sec help find:kernel`, `1sec help find:sidecar` or `1sec help find:gemini` for short explanations. Use a hyphen between words. The list describes the catalog. It cannot establish current activity or coverage.
+
+In the web dashboard, expand **Find a feature** above the tabs. Search by name or identifier and select the indicated tab. In **Modules**, combine the name filter with a tier. The final tab is **Live** in the regular dashboard and **Models** in model preview.
+
 1-SEC has two official dashboards. **The terminal dashboard is free:** run `1sec dashboard` beside your engine. **The hosted graphical fleet dashboard is paid:** sign into [1-sec.dev/dashboard](https://1-sec.dev/dashboard) with your fleet account. A hosted subscription is not required to inspect or operate your own engine. The engine no longer serves the embedded browser dashboard at `/ui/`. The old `1sec dashboard --web` flag prints this migration guidance and exits without opening a browser, making a network request or passing credentials to the website. Custom local clients may continue to use the authenticated engine HTTP API.
 
 ### Find a local view
@@ -31,6 +37,24 @@ Run `1sec dashboard --views`. Choose a view with `1sec dashboard --view NAME`. U
 | Configuration | `config` | Running engine values are distinct from the local config file |
 | Logs | `logs` | `1sec logs` |
 | Connection and current permissions | `identity` | Same credential and role readback, not a new permission |
+
+### Read a narrow or empty view
+
+The current list has 24 named views. The table above maps 23 entries from the earlier interface. The additional `live` view groups reported modules, engine parts, alerts and log rows. Exposure has its own display outside this list.
+
+In a narrow terminal a long title appears below its view name. The continuation belongs to the same entry. A wrapped row still represents one result. Machine-readable JSON keeps its original structure.
+
+| Display | Meaning |
+| --- | --- |
+| No fields were reported. | The response was an empty object. |
+| No rows were reported. | The response was an empty list. |
+| No rows in this report. | The Live report included the required sections but contained no rows. |
+| No displayed fields match. | The filter returned no matches in the displayed scope. Clear it to review the available rows. |
+| No displayed rows match. | The Live report contained rows, but none matched the filter. |
+| Display limited | The displayed result is partial. |
+| Unavailable | The view could not show a current result. Earlier text in terminal history may be out of date. |
+
+A reported zero, an unknown value and an empty report mean different things. None establishes whole-system coverage.
 
 For a generic on-screen notice when a **new** high or critical alert first appears in the current polling window, run `1sec dashboard --view alerts --notify`. The foreground terminal can also ring its bell; support depends on the terminal. This is not an OS push notification or a background service. It checks the latest 100 high/critical entries independently of low-severity alerts. An incomplete report leaves the baseline unchanged, and a fully replaced window warns of a possible gap. It does not report old alerts at startup and stops with Ctrl+C. For enrolled inventory and advisories use `1sec dashboard --exposure --once --full`. See [exposure inventory](exposure-inventory.md) for coverage, finding exports and optional named-provider guidance.
 

@@ -109,17 +109,13 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		fmt.Sprintf("Advisories  %d of %d reported components covered; %d without a matching feed", *c.Covered, *c.Components, *c.NoFeed),
 		fmt.Sprintf("Unknown     %d components with unknown versions; %d inventory rows skipped", *c.VersionUnknown, *c.Skipped),
 		fmt.Sprintf("Findings    Open: %d | Affected assets: %d | Affected components: %d", *s.Open, *s.Affected.Assets, *s.Affected.Components),
-		"As of       "+s.AsOf.UTC().Format(time.RFC3339), "Only enrolled assets and imported advisories are covered. Missing evidence is not an all-clear.")
+		"As of       "+exposureInstantLabel(*s.AsOf), "Only enrolled assets and imported advisories are covered. Missing evidence is not an all-clear.")
 	for _, f := range s.Feeds {
 		if !full && f.State != "stale" && f.Error == "" {
 			continue
 		}
 		line := "Feed        " + monitorFit(f.Name, 100) + " | " + monitorFit(f.State, 30)
-		if f.GeneratedAt != nil && s.AsOf != nil {
-			if age := s.AsOf.Sub(*f.GeneratedAt); age >= 0 {
-				line += " | age " + formatFeedAge(age)
-			}
-		}
+		line += " | " + exposureAgeLabel(s.AsOf, f.GeneratedAt)
 		if f.Error != "" {
 			line += " | last refresh failed: " + monitorFit(f.Error, 160)
 		}
@@ -135,18 +131,18 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		return unavailable("Finding details unavailable. The coverage snapshot above is not a finding list.")
 	}
 	if len(p.Items) == 0 {
-		return append(lines, "", "No findings on this page match the filters."), nil
+		return append(lines, "", exposureEmptyLabel(*p.Total)), nil
 	}
 	lines = append(lines, "", fmt.Sprintf("Findings %d–%d of %d", o.offset+1, o.offset+len(p.Items), *p.Total))
 	for _, f := range p.Items {
 		if f.Component.Name == "" || f.Asset == "" || f.Status == "" {
 			return unavailable("Incomplete finding evidence. Refresh before taking action.")
 		}
-		lines = append(lines, "", fmt.Sprintf("%s  %s  |  %s", strings.ToUpper(monitorFit(f.Severity, 20)), monitorFit(f.Advisory, 100), monitorFit(strings.ReplaceAll(f.Status, "_", " "), 48)), fmt.Sprintf("  %s %s on %s", monitorFit(f.Component.Name, 100), monitorFit(f.Component.Version, 80), monitorFit(f.Asset, 100)))
+		lines = append(lines, "", fmt.Sprintf("%s  %s  |  %s", strings.ToUpper(monitorFit(f.Severity, 20)), monitorFit(f.Advisory, 100), monitorFit(strings.ReplaceAll(f.Status, "_", " "), 48)), fmt.Sprintf("  %s %s on %s", monitorFit(f.Component.Name, 100), exposureVersionLabel(monitorFit(f.Component.Version, 80)), monitorFit(f.Asset, 100)))
 		if f.FixedVersion != "" {
-			lines = append(lines, "  Vendor fixed version: "+monitorFit(f.FixedVersion, 128))
+			lines = append(lines, "  Vendor fixed version (installation unconfirmed): "+monitorFit(f.FixedVersion, 128))
 		} else if f.FixState == "no_known_fix" {
-			lines = append(lines, "  No published fix is recorded.")
+			lines = append(lines, "  No published fix is recorded in this snapshot. Review the latest vendor notice and set a follow-up date.")
 		}
 		if f.AdvisoryStale {
 			lines = append(lines, "  Advisory data is stale.")
@@ -172,7 +168,7 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 				lines = append(lines, "  Advisory reference: "+link)
 			}
 			if f.Decision != nil {
-				lines = append(lines, "  Local review: "+monitorFit(f.Decision.State, 48)+" until "+f.Decision.ExpiresAt.UTC().Format(time.RFC3339))
+				lines = append(lines, "  Local review: "+monitorFit(f.Decision.State, 48)+" | review expiry "+exposureInstantLabel(f.Decision.ExpiresAt.UTC()))
 				if f.Decision.Reason != "" {
 					lines = append(lines, "  Review reason: "+monitorFit(f.Decision.Reason, 500))
 				}
@@ -223,6 +219,53 @@ func terminalInventory(ctx context.Context, read monitorRead, o exposurePageOpti
 		return append(lines, "", "Optional guidance: 1sec help exposure."), nil
 	}
 	return append(lines, "", "Add --full for sources and revision IDs. Optional guidance: 1sec help exposure."), nil
+}
+
+// Use the same missing-clock convention for both the date and the age.
+// UTC keeps fractional seconds supplied by the report.
+func exposureInstantLabel(stamp time.Time) string {
+	if stamp.IsZero() {
+		return "unknown"
+	}
+	return stamp.UTC().Format(time.RFC3339Nano)
+}
+
+// These helpers format existing report fields. They never infer coverage,
+// select an update or use the machine clock.
+func exposureAgeLabel(asOf, generated *time.Time) string {
+	if asOf == nil || generated == nil || asOf.IsZero() || generated.IsZero() {
+		return "age unknown"
+	}
+	if generated.After(*asOf) {
+		return "age unknown (timestamp after snapshot)"
+	}
+	return "age " + formatFeedAge(asOf.Sub(*generated))
+}
+
+func exposureEmptyLabel(total int) string {
+	if total == 0 {
+		return "No findings match this selection. Coverage may be incomplete."
+	}
+	if total == 1 {
+		return "This page starts after the only finding. Choose an earlier page."
+	}
+	return fmt.Sprintf("This page starts after the last of %d findings. Choose an earlier page.", total)
+}
+
+func exposureVersionLabel(version string) string {
+	if strings.TrimSpace(version) == "" {
+		return "(version not reported)"
+	}
+	return version
+}
+
+func exposureFooterLabel(width int) string {
+	for _, label := range []string{"More: --once --full | Ctrl+C", "More | Ctrl+C", "Ctrl+C", "^C"} {
+		if len(label) <= width {
+			return label
+		}
+	}
+	return ""
 }
 
 func formatFeedAge(d time.Duration) string {
@@ -324,7 +367,7 @@ func watchExposure(ctx context.Context, w io.Writer, read monitorRead, opt monit
 			}
 			rows = wrapExposureRows(rows, max(1, cols-1))
 			if height > 3 && len(rows) > height-1 {
-				rows = append(rows[:height-2], monitorFit("More: --once --full | Ctrl+C", max(1, cols-1)))
+				rows = append(rows[:height-2], exposureFooterLabel(max(1, cols-1)))
 			}
 			if _, e := io.WriteString(w, "\x1b[H"+strings.Join(rows, "\x1b[K\r\n")+"\x1b[K\x1b[J"); e != nil {
 				return e

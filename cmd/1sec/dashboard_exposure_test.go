@@ -173,3 +173,59 @@ func TestExposureTerminalNarrowWrapPreservesCoverageAndRevision(t *testing.T) {
 		}
 	}
 }
+
+func TestExposureDisplayLabels(t *testing.T) {
+	stamp := time.Date(2026, time.July, 1, 9, 0, 0, 0, time.UTC)
+	before, ahead := stamp.Add(-96*time.Hour), stamp.Add(time.Second)
+	var zero time.Time
+	for _, tc := range []struct {
+		asOf, generated *time.Time
+		want            string
+	}{
+		{nil, &stamp, "age unknown"},
+		{&stamp, nil, "age unknown"},
+		{&stamp, &zero, "age unknown"},
+		{&zero, &stamp, "age unknown"},
+		{&stamp, &ahead, "age unknown (timestamp after snapshot)"},
+		{&stamp, &before, "age 4d"},
+		{&stamp, &stamp, "age <1m"},
+	} {
+		if got := exposureAgeLabel(tc.asOf, tc.generated); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+	for n, want := range map[int]string{0: "Coverage may be incomplete", 1: "only finding", 3: "last of 3 findings"} {
+		if got := exposureEmptyLabel(n); !strings.Contains(got, want) {
+			t.Errorf("unexpected empty page %q", got)
+		}
+	}
+	for raw, want := range map[string]string{"": "(version not reported)", "   ": "(version not reported)", "Example A": "Example A"} {
+		if got := exposureVersionLabel(raw); got != want {
+			t.Errorf("version label %q", got)
+		}
+	}
+	for width := 1; width <= 100; width++ {
+		s := exposureFooterLabel(width)
+		if len(s) > width || width >= 6 && !strings.Contains(s, "Ctrl+C") || width >= 2 && width < 6 && s != "^C" || width >= 28 && !strings.Contains(s, "--full") {
+			t.Errorf("bad footer at %d cells: %q", width, s)
+		}
+	}
+}
+
+func TestExposureInstantLabel(t *testing.T) {
+	example := time.Date(2024, time.March, 1, 0, 0, 0, 123456789, time.FixedZone("Example", 5*3600+45*60))
+	for _, tc := range []struct {
+		stamp time.Time
+		want  string
+	}{
+		{time.Time{}, "unknown"},
+		{time.Unix(0, 0), "1970-01-01T00:00:00Z"},
+		{time.Unix(-1, 999999999), "1969-12-31T23:59:59.999999999Z"},
+		{example, "2024-02-29T18:15:00.123456789Z"},
+		{example.Add(time.Nanosecond), "2024-02-29T18:15:00.12345679Z"},
+	} {
+		if got := exposureInstantLabel(tc.stamp); got != tc.want {
+			t.Errorf("got %q, want %q", got, tc.want)
+		}
+	}
+}

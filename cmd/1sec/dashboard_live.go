@@ -71,7 +71,10 @@ func liveSnapshot(raw []byte, filter string) (string, error) {
 		add(fmt.Sprintf("  %s  %-5s %-18s %s", liveClock(l.Timestamp), monitorFit(l.Level, 5), monitorFit(l.Component, 18), monitorFit(l.Message, 120)))
 	}
 	if len(lines) == 0 {
-		lines = []string{"", "  No displayed rows match."}
+		if len(view.Modules) == 0 && len(view.Parts) == 0 && len(view.Alerts) == 0 && len(view.Log) == 0 {
+			return "  No rows in this report.", nil
+		}
+		return "  No displayed rows match.", nil
 	}
 	return strings.Join(lines[1:], "\n"), nil
 }
