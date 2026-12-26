@@ -111,6 +111,9 @@ type receiptPanel struct {
 // Returned paths can be a subset. Compare only lower bounds, subtracting
 // known counts to avoid overflow. Never replace missing data with zero.
 func (f receiptPanel) agrees(returned int, rows []recentFileReceipt) bool {
+	if returned < 0 {
+		return false
+	}
 	if f.Seen == nil || f.WithProcess == nil || f.Paths == nil || f.Uncertain == nil ||
 		f.Reappeared == nil || f.Unidentified == nil || *f.WithProcess > *f.Seen ||
 		*f.Uncertain > *f.Paths || *f.Paths > *f.Seen || *f.Reappeared > *f.Seen/2 ||
