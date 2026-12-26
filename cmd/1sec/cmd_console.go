@@ -133,7 +133,8 @@ func (s *consoleState) matches() []consoleRow {
 		// A standalone config selector is not a console command. Keep
 		// runnable setup examples without indexing them as provider aliases.
 		switch consoleProviderRef(query) {
-		case consoleLlamaCPP, consoleOllama, consoleLMStudio, consoleMLXLM:
+		case consoleLlamaCPP, consoleOllama, consoleLMStudio, consoleMLXLM,
+			consoleProviderRef(providerGemini):
 			searchHelp = false
 		}
 	}

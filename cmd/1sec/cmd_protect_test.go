@@ -138,7 +138,7 @@ func TestMonitorRelationshipDetails(t *testing.T) {
 	}
 	holdDetails(&out, items)
 	renderRelationships(&out, []byte(`{"source_expired_on_arrival":7,"source_queue_drops":4,"activity":{"retained":2,"missing_scope":1,"evicted":0,"unlinked_alerts":0,"duplicate_ids":0,"total_groups":1,"groups":[{"samples":2,"relationship":"file","recent_sequences":[5,3],"kinds":["file"],"alert_ids":["local"]}],"files":{"observations":2,"with_process":0,"without_path":0,"paths":1,"uncertain_paths":0,"reappearances":1,"recent":[{"last_comparison":"unknown","source":"polling","sequence":5}]}}}`))
-	for _, label := range []string{"2 denials", "4 IP queue drops", "outside the window on arrival  7", "Linked alert local", "1 returns", "digest unknown"} {
+	for _, label := range []string{"2 denials", "4 IP queue drops", "outside the window on arrival  7", "Linked alert local", "1 return", "digest unknown"} {
 		if !strings.Contains(out.String(), label) {
 			t.Fatal(label, out.String())
 		}
